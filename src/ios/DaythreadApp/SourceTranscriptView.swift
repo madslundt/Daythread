@@ -1,5 +1,6 @@
 import SwiftUI
 import Observation
+import OmiCore
 
 /// Translation is a separate, on-demand reading of the original evidence.
 struct SourceTranscriptView: View {
@@ -240,45 +241,40 @@ struct SourceTranscriptTopicsView: View {
     @State private var showingTranscript = false
     @State private var openTopic: Int?
 
-    private var sections: [JSONValue] {
+    private var topics: [RecordingTopics.Topic] {
         let length = source["text"].text.unicodeScalars.count
-        return source["sections"].array.filter {
-            $0["start_offset"].integer >= 0 && $0["end_offset"].integer > $0["start_offset"].integer &&
-                $0["end_offset"].integer <= length
+        let sections = source["sections"].array.map(\.recordingTopicSection).filter {
+            $0.startOffset >= 0 && $0.endOffset > $0.startOffset && $0.endOffset <= length
         }
+        return RecordingTopics.group(sections)
     }
 
     @Environment(\.locale) private var interfaceLocale
     var body: some View {
         let _ = interfaceLocale
+        let topics = topics
+        let topicIsOpen = topics.contains { $0.occurrences.contains { $0.id == openTopic } }
         RecordingReadingPicker(showingTranscript: $showingTranscript)
         if !showingTranscript && !source["recording_summary"].text.isEmpty {
             Text(source["recording_summary"].text).textSelection(.enabled)
-        } else if !showingTranscript && sections.isEmpty && !source["text"].text.isEmpty {
+        } else if !showingTranscript && topics.isEmpty && !source["text"].text.isEmpty {
             Text(L10n.text("No summary in this version.")).font(.caption).foregroundStyle(.secondary)
         }
-        if showingTranscript && sections.contains(where: { $0.topicStartOffset == openTopic }) {
+        if showingTranscript && topicIsOpen {
             Button(L10n.text("Full transcript")) { openTopic = nil }.buttonStyle(.borderless)
         }
-        ForEach(sections, id: \.topicStartOffset) { section in
-            let start = section["start_offset"].integer
-            RecordingTopicRow(title: section["title"].text.isEmpty ? L10n.text("Topic") : section["title"].text,
-                expanded: openTopic == start, toggle: { openTopic = openTopic == start ? nil : start },
-                seconds: section["start_seconds"].seconds, play: onPlayTopic) {
-                if openTopic == start {
-                    if showingTranscript {
-                        SourceTranscriptView(source: source, editing: false, startOffset: start,
-                            endOffset: section["end_offset"].integer, onSeek: onSeek, speakerReading: speakerReading,
-                            previewPlayback: previewPlayback)
-                    } else {
-                        TopicSummaryText(text: section["summary"].text)
-                    }
-                }
+        RecordingTopicList(topics: topics, selectedOffset: $openTopic, play: onPlayTopic) { occurrence in
+            if showingTranscript {
+                SourceTranscriptView(source: source, editing: false, startOffset: occurrence.startOffset,
+                    endOffset: occurrence.endOffset, onSeek: onSeek, speakerReading: speakerReading,
+                    previewPlayback: previewPlayback)
+            } else {
+                TopicSummaryText(text: occurrence.summary)
             }
         }
         if source["text"].text.isEmpty {
             SourceTranscriptView(source: source, editing: editing)
-        } else if showingTranscript && !sections.contains(where: { $0.topicStartOffset == openTopic }) {
+        } else if showingTranscript && !topicIsOpen {
             Text(L10n.text("Full transcript")).font(.headline).accessibilityAddTraits(.isHeader)
             SourceTranscriptView(source: source, editing: editing, onSeek: onSeek, speakerReading: speakerReading,
                 previewPlayback: previewPlayback)
@@ -286,8 +282,12 @@ struct SourceTranscriptTopicsView: View {
     }
 }
 
-private extension JSONValue {
-    var topicStartOffset: Int { self["start_offset"].integer }
+extension JSONValue {
+    var recordingTopicSection: RecordingTopics.Section {
+        .init(title: self["title"].text, startOffset: self["start_offset"].integer, endOffset: self["end_offset"].integer,
+              startSeconds: self["start_seconds"].seconds, startEstimated: self["start_estimated"] == .bool(true),
+              summary: self["summary"].text)
+    }
 }
 
 struct RecordingReadingPicker: View {
@@ -303,7 +303,42 @@ struct RecordingReadingPicker: View {
     }
 }
 
-struct RecordingTopicRow<Content: View>: View {
+struct RecordingTopicList<Content: View>: View {
+    let topics: [RecordingTopics.Topic]
+    @Binding var selectedOffset: Int?
+    let play: ((Double) -> Void)?
+    @ViewBuilder let content: (RecordingTopics.Occurrence) -> Content
+
+    var body: some View {
+        ForEach(topics) { topic in
+            let active = topic.occurrences.first { $0.id == selectedOffset }
+            let bookmark = active ?? topic.occurrences.first { $0.startSeconds != nil }
+            RecordingTopicRow(title: topic.title.isEmpty ? L10n.text("Topic") : topic.title,
+                expanded: active != nil, toggle: { selectedOffset = active == nil ? topic.occurrences.first?.id : nil },
+                seconds: bookmark?.startSeconds, play: play) {
+                if let active {
+                    if topic.occurrences.count > 1 {
+                        Picker(L10n.text("Topic"), selection: $selectedOffset) {
+                            ForEach(Array(topic.occurrences.enumerated()), id: \.element.id) { index, occurrence in
+                                Text(label(occurrence, index: index)).tag(Optional(occurrence.id))
+                            }
+                        }.pickerStyle(.menu)
+                    }
+                    content(active)
+                }
+            }
+        }
+    }
+
+    private func label(_ occurrence: RecordingTopics.Occurrence, index: Int) -> String {
+        guard let seconds = occurrence.startSeconds else { return L10n.text("Recording \(index + 1)") }
+        let time = Duration.seconds(seconds.rounded(.down))
+            .formatted(.time(pattern: seconds >= 3600 ? .hourMinuteSecond : .minuteSecond(padMinuteToLength: 2)))
+        return occurrence.startEstimated ? time + " · " + L10n.text("Estimated times") : time
+    }
+}
+
+private struct RecordingTopicRow<Content: View>: View {
     let title: String
     let expanded: Bool
     let toggle: () -> Void

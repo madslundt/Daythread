@@ -91,7 +91,9 @@ struct MergedRecordingContentView: View {
     @State private var showingTranscript = false
     @State private var originalsOpen = false
 
-    private var topics: [JSONValue] { recording["sections"].array }
+    private var topics: [RecordingTopics.Topic] {
+        RecordingTopics.group(recording["sections"].array.map(\.recordingTopicSection))
+    }
     private var transcriptSelection: RecordingTranscriptSelection? {
         guard let data = try? JSONEncoder().encode(recording["transcript_selection"]) else { return nil }
         return try? JSONDecoder().decode(RecordingTranscriptSelection.self, from: data)
@@ -170,6 +172,8 @@ struct MergedRecordingContentView: View {
     }
 
     var body: some View {
+        let topics = topics
+        let topicIsOpen = topics.contains { $0.occurrences.contains { $0.id == selectedTopic } }
         VStack(alignment: .leading, spacing: 12) {
             if recording["audio_available"] == .bool(true) {
                 RecordingAudioPlayer(playback: playback, retry: { refresh = UUID(); onRetry() })
@@ -194,11 +198,11 @@ struct MergedRecordingContentView: View {
             } else if !showingTranscript && topics.isEmpty && (selectedTranscript != nil || recording["text"] != .null) {
                 Text(L10n.text("No summary in this version.")).font(.caption).foregroundStyle(.secondary)
             }
-            if showingTranscript && topics.indices.contains(selectedTopic ?? -1) {
+            if showingTranscript && topicIsOpen {
                 Button(L10n.text("Full transcript")) { selectedTopic = nil }.buttonStyle(.borderless)
             }
-            if !topics.isEmpty { topicList }
-            if showingTranscript && !topics.indices.contains(selectedTopic ?? -1) {
+            if !topics.isEmpty { topicList(topics) }
+            if showingTranscript && !topicIsOpen {
                 fullTranscript
             } else if selectedTranscript == nil && recording["text"] == .null {
                 transcriptUnavailable
@@ -283,29 +287,26 @@ struct MergedRecordingContentView: View {
             .font(.caption).foregroundStyle(.secondary)
     }
 
-    private var topicList: some View {
+    private func topicList(_ topics: [RecordingTopics.Topic]) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(selectedTranscript == nil ? L10n.text("Topics") : L10n.text("Chapters in the original transcript"))
                 .font(.headline).accessibilityAddTraits(.isHeader)
-            ForEach(Array(topics.enumerated()), id: \.offset) { index, topic in
-                RecordingTopicRow(title: topic["title"].text, expanded: selectedTopic == index,
-                    toggle: { selectedTopic = selectedTopic == index ? nil : index }, seconds: topic["start_seconds"].seconds,
-                    play: seek == nil ? nil : { playback.playFrom($0) }) {
-                    if showingTranscript {
-                        topicTranscript(topic)
-                    } else {
-                        TopicSummaryText(text: topic["summary"].text)
-                    }
+            RecordingTopicList(topics: topics, selectedOffset: $selectedTopic,
+                play: seek == nil ? nil : { playback.playFrom($0) }) { occurrence in
+                if showingTranscript {
+                    topicTranscript(occurrence)
+                } else {
+                    TopicSummaryText(text: occurrence.summary)
                 }
             }
         }
     }
 
-    @ViewBuilder private func topicTranscript(_ topic: JSONValue) -> some View {
+    @ViewBuilder private func topicTranscript(_ occurrence: RecordingTopics.Occurrence) -> some View {
         let text = recording["text"].text
         let turns = recording["transcript_turns"].array
         let scalars = text.unicodeScalars
-        let start = topic["start_offset"].integer, end = topic["end_offset"].integer
+        let start = occurrence.startOffset, end = occurrence.endOffset
         if start >= 0, end > start, end <= scalars.count {
             RecordingTranscriptTurns(text: String(String.UnicodeScalarView(scalars.dropFirst(start).prefix(end - start))),
                 turns: RecordingTranscriptTurns.passageTurns(text: text, turns: turns, start: start, end: end),

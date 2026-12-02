@@ -2,7 +2,7 @@ import { t } from "./i18n";
 import { useId, type ReactNode } from "react";
 import { Icon } from "./Icon";
 
-export type TopicBookmark = { id: string; label: string; estimated?: boolean; play?: () => void };
+export type TopicBookmark = { id: string; label?: string; estimated?: boolean; play?: () => void };
 export type RecordingTopic = { key: string; title: string; occurrences: TopicBookmark[] };
 
 export function RecordingTopicList({ topics, selected, onSelect, renderTopic }: {
@@ -28,11 +28,12 @@ export function RecordingTopicList({ topics, selected, onSelect, renderTopic }: 
         </div>
         <div id={`${listId}-${index}`} hidden={!active}>
           {active && topic.occurrences.length > 1 ? <div className="recording-topic-occurrences" role="group" aria-label={`${topic.title} · ${t("Recordings")}`}>
-            {topic.occurrences.map((occurrence, index) => <button type="button" key={occurrence.id}
-              aria-pressed={occurrence.id === selected} aria-label={`${t("Recording")} ${index + 1} · ${occurrence.label}`}
-              onClick={() => onSelect(occurrence.id)}>
-              {occurrence.label}{occurrence.estimated ? ` ${t("· estimated times")}` : ""}
-            </button>)}
+            {topic.occurrences.map((occurrence, index) => {
+              const part = t("Part {value0} of {value1}", { value0: index + 1, value1: topic.occurrences.length });
+              const time = occurrence.label && (occurrence.estimated ? `${occurrence.label} ${t("· estimated times")}` : occurrence.label);
+              return <button type="button" key={occurrence.id} aria-pressed={occurrence.id === selected}
+                aria-label={time ? `${part} · ${time}` : undefined} onClick={() => onSelect(occurrence.id)}>{time || part}</button>;
+            })}
           </div> : null}
           {active ? renderTopic(active.id) : null}
         </div>

@@ -12,16 +12,19 @@ import { RecordingTopicList } from "./RecordingTopicList";
 import { RecordingTranscript, TranscriptTurns, turnsInRange, useSpeakerFilters, useSpeakerReading, useSpeakerRefresh } from "./RecordingTranscript";
 import type { TranscriptTurn } from "./types";
 import { RecordingReading } from "./TopicReading";
+import { RecordingSummary } from "./SummaryTranslation";
 
 export type CombinedRecording = {
   id: string; title: string; started_at: string; ended_at: string;
   state: string; duration_seconds: number; audio_available: boolean;
   audio_availability?: string;
   mixed_audio?: boolean;
+  has_untimed_speech?: boolean;
   audio_version?: string;
   interruptions?: { position_seconds: number; gap_seconds: number; previous_end: string; next_start: string }[];
   text: string | null; transcript_version: string;
   recording_summary?: string | null;
+  summary_revision?: string | null;
   transcript_turns?: TranscriptTurn[];
   recording_transcription?: { state: string; version?: string | null; text?: string | null };
   transcript_selection?: {
@@ -147,7 +150,8 @@ export function MergedRecordingContent({ recording, resourceBase, resourceQuery 
     {selectionError ? <p className="caption" role="alert">{selectionError}</p> : null}
     </> : null}
     {!showingTranscript && recording.recording_summary ? <section className="recording-overview">
-      <h3>{t("Recording summary")}</h3><p className="transcript-text">{recording.recording_summary}</p>
+      <h3>{t("Recording summary")}</h3>
+      <RecordingSummary original={recording.recording_summary} base={base} revision={recording.summary_revision} query={resourceQuery} />
       {showingSelected ? <p className="caption">{t("Based on the original part transcripts.")}</p> : null}
     </section> : null}
     {!showingTranscript && !recording.recording_summary && !occurrences.length
@@ -158,18 +162,20 @@ export function MergedRecordingContent({ recording, resourceBase, resourceQuery 
       <h3>{showingSelected ? t("Chapters in the original transcript") : t("Chapters")}</h3>
       <RecordingTopicList topics={topics.map((group) => ({ key: group.key, title: group.title,
         occurrences: group.occurrences.map(([section]) => ({ id: `${section.chapter_id}:${section.start_offset}`,
-          label: section.start_seconds === undefined ? "—" : playbackTime(section.start_seconds), estimated: section.start_estimated,
+          label: section.start_seconds == null ? undefined : playbackTime(section.start_seconds), estimated: section.start_estimated,
           play: recording.audio_available && section.start_seconds != null ? () => playback.playFrom(section.start_seconds!) : undefined })) }))}
         selected={topic?.id} onSelect={setSelectedTopic} renderTopic={(id) => topic ? <div key={id}>
           {showingTranscript ? <TranscriptTurns text={originalText.slice(topic.start_offset, topic.end_offset).join("")}
               turns={turnsInRange(recording.text || "", recording.transcript_turns, topic)} reading={originalReading}
               allTurns={recording.transcript_turns} previewSrc={previewSrc}
               onSeek={recording.audio_available ? playback.seekTo : undefined} />
-            : topic.summary ? <p className="transcript-text">{topic.summary}</p> : <p className="caption">{t("No topic summary yet")}</p>}
+            : topic.summary ? <RecordingSummary original={topic.summary} base={base} revision={recording.summary_revision}
+                query={resourceQuery} section={topic} /> : <p className="caption">{t("No topic summary yet")}</p>}
         </div> : null} />
     </div> : null}
     {showingTranscript && !topic && displayedText !== null ? <>
       <h3>{t("Full transcript")}</h3>
+      {recording.has_untimed_speech ? <p className="caption">{t("Some passages have no timestamps. Their place in the conversation is approximate.")}</p> : null}
       <TranscriptTurns text={displayedText} turns={showingSelected ? speakerRuns : recording.transcript_turns}
         reading={showingSelected ? selectedReading : originalReading} previewSrc={previewSrc}
         onSeek={recording.audio_available ? playback.seekTo : undefined} />

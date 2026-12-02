@@ -89,7 +89,23 @@ class ParallelTrackRecording(SessionRecording):
 
     def snapshot(self, *, attributed: dict | None = None) -> dict:
         result = Recording.snapshot(self, partial=True, attributed=attributed)
-        # Capture tracks can overlap; transcript order is not playback order.
+        # Recording.snapshot has shifted each track's times onto the mix. Keep
+        # character offsets in the original text for topic slices and edits.
+        # Keep untimed text beside the last known position in its own part.
+        # This is a sort key only. It must never become a seekable timestamp.
+        last_start = {}
+        timeline = []
+        for turn in result["transcript_turns"]:
+            part = turn["source_part"]
+            position = turn.get("start", last_start.get(part, turn["part_start"]))
+            last_start[part] = position
+            timeline.append((position, turn))
+        timeline.sort(key=lambda entry: entry[0])
+        result["transcript_turns"] = [turn for _, turn in timeline]
+        result["has_untimed_speech"] = any(
+            "start" not in turn and any(char.isalnum() for char in turn["text"])
+            for _, turn in timeline
+        )
         for section in result["sections"]:
             for key in ("start_seconds", "end_seconds", "start_estimated"):
                 section.pop(key, None)

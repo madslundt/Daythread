@@ -45,6 +45,9 @@ describe("speaker filters", () => {
       first, middle, untimed, last,
     ]);
     const html = renderToStaticMarkup(<TranscriptTurns text="Hello Again Untimed Reply Also" turns={trackOrder} />);
+    expect(html).toContain('<ol class="recording-attributed-transcript"');
+    expect(html).toContain('<details class="recording-speaker-filters">');
+    expect(html.match(/<li class="recording-attributed-run"/g)).toHaveLength(5);
     expect(html.indexOf(">Hello<")).toBeLessThan(html.indexOf(">Reply<"));
     expect(html.indexOf(">Reply<")).toBeLessThan(html.indexOf(">Again<"));
     expect(html.match(/recording-speaker-label" data-speaker-color="\d">Speaker \d<\/span>/g)?.map((label) => label.match(/Speaker \d/)?.[0]))

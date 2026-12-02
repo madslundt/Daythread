@@ -10,6 +10,7 @@ import type { Source } from "./types";
 import { RecordingAudioPlayer } from "./RecordingAudioPlayer";
 import { groupTopicRuns } from "./topicOccurrences";
 import { TopicReading } from "./TopicReading";
+import { RecordingSummary } from "./SummaryTranslation";
 import { useSpeakerFilters, useSpeakerReading, useSpeakerRefresh } from "./RecordingTranscript";
 
 export type RecordingChapter = {
@@ -112,7 +113,8 @@ function ChapterPassage({ chapterID, part, timezone, onCorrect, audioRef, initia
     <p className="caption">{timeLabel(source.started_at, timezone)}</p>
     {canPlay ? <RecordingAudioPlayer src={audio} label={section.title} audioRef={audioRef} initialSpeed={initialSpeed}
       skipIntervals={reading.intervals} /> : null}
-    <TopicReading summary={section.summary?.trim() ? <p className="transcript-text">{section.summary}</p> : null}
+    <TopicReading summary={section.summary?.trim() ? <RecordingSummary original={section.summary}
+      base={`/v1/transcripts/${encodeURIComponent(source.id)}`} revision={source.summary_revision} section={section} /> : null}
       transcript={(visible) => visible ? <TranscriptPassage source={source} section={section} reading={reading} /> : null} />
     <details onToggle={(event) => {
       if (event.target === event.currentTarget) setToolsOpen(event.currentTarget.open);

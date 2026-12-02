@@ -12,6 +12,7 @@ import { FeedbackForm } from "./FeedbackForm";
 import { DecisionEditor } from "./DecisionEditor";
 import { TranscriptionReview } from "./TranscriptionReview";
 import { TranscriptTranslation } from "./TranscriptTranslation";
+import { RecordingSummary } from "./SummaryTranslation";
 import { Speakers } from "./Speakers";
 import { RecordingSections } from "./RecordingSections";
 import { SourceTranscriptTurns, TranscriptTurns, useSourceTurns, useSpeakerFilters, useSpeakerReading } from "./RecordingTranscript";
@@ -354,7 +355,10 @@ function SourceRow({
           </div>
         ) : <RecordingReading showingTranscript={showingTranscript} onChange={setShowingTranscript}>
           {!showingTranscript && currentSource.recording_summary ? <section className="recording-overview">
-            <h3>{t("Recording summary")}</h3><p>{currentSource.recording_summary}</p></section> : null}
+            <h3>{t("Recording summary")}</h3>
+            <RecordingSummary original={currentSource.recording_summary} base={`/v1/transcripts/${encodeURIComponent(source.id)}`}
+              revision={open ? currentSource.summary_revision : undefined} />
+          </section> : null}
           {!showingTranscript && text && !currentSource.recording_summary && !hasTopics
             ? <p className="caption">{t("No summary in this version.")}</p> : null}
           {showingTranscript && hasTopics && selectedTopicOffset !== null

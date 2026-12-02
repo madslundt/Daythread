@@ -241,6 +241,8 @@ struct SourceTranscriptTopicsView: View {
     @State private var showingTranscript = false
     @State private var openTopic: Int?
 
+    private var summaryBase: String { "v1/transcripts/\(source["id"].text)" }
+
     private var topics: [RecordingTopics.Topic] {
         let length = source["text"].text.unicodeScalars.count
         let sections = source["sections"].array.map(\.recordingTopicSection).filter {
@@ -256,7 +258,8 @@ struct SourceTranscriptTopicsView: View {
         let topicIsOpen = topics.contains { $0.occurrences.contains { $0.id == openTopic } }
         RecordingReadingPicker(showingTranscript: $showingTranscript)
         if !showingTranscript && !source["recording_summary"].text.isEmpty {
-            Text(source["recording_summary"].text).textSelection(.enabled)
+            RecordingSummaryText(text: source["recording_summary"].text, base: summaryBase,
+                                 revision: source["summary_revision"].text)
         } else if !showingTranscript && topics.isEmpty && !source["text"].text.isEmpty {
             Text(L10n.text("No summary in this version.")).font(.caption).foregroundStyle(.secondary)
         }
@@ -269,7 +272,9 @@ struct SourceTranscriptTopicsView: View {
                     endOffset: occurrence.endOffset, onSeek: onSeek, speakerReading: speakerReading,
                     previewPlayback: previewPlayback)
             } else {
-                TopicSummaryText(text: occurrence.summary)
+                RecordingSummaryText(text: occurrence.summary, base: summaryBase,
+                    revision: source["summary_revision"].text,
+                    startOffset: occurrence.startOffset, endOffset: occurrence.endOffset)
             }
         }
         if source["text"].text.isEmpty {
@@ -440,60 +445,27 @@ struct RecordingTranscriptTurns: View {
         if turns.isEmpty {
             Text(text).textSelection(.enabled)
         } else {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 12) {
                 if !passageSpeakers.isEmpty {
-                    VStack(alignment: .leading, spacing: 4) {
-                        ForEach(passageSpeakers) { speaker in
-                            let included = !reading.excluded.contains(speaker.id)
-                            let entries = editable.filter { $0.speaker.id == speaker.id }
-                            HStack(spacing: 4) {
-                                Button { reading.toggle(speaker.id) } label: {
-                                    Label {
-                                        Text(speaker.label).strikethrough(!included)
-                                    } icon: {
-                                        Image(systemName: included ? "checkmark.circle.fill" : "circle")
-                                    }.font(.subheadline.weight(.bold)).foregroundStyle(speaker.color(dark: colorScheme == .dark))
-                                        .padding(.horizontal, 8).frame(minHeight: 44)
-                                        .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 5))
-                                }.buttonStyle(.plain).accessibilityAddTraits(included ? .isSelected : [])
-                                if !entries.isEmpty { editButton(speaker, entries: entries) }
-                            }
-                        }
-                    }.accessibilityElement(children: .contain).accessibilityLabel(L10n.text("Filter speakers"))
-                    if reading.incomplete {
-                        Text(L10n.text("Some hidden speech will still play if its timing is unclear or it overlaps other audio."))
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
+                    speakerFilters(passageSpeakers, reading: reading, editable: editable)
+                }
+                if reading.incomplete {
+                    Text(L10n.text("Some hidden speech will still play if its timing is unclear or it overlaps other audio."))
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 if visible.contains(where: { $0["start"].seconds != nil }) {
                     Toggle(L10n.text("Show timestamps"), isOn: $showTimes)
+                        .font(.subheadline).controlSize(.small)
                 }
                 if visible.isEmpty {
                     Text(L10n.text("No speech from the selected speakers in this passage."))
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                ForEach(visible, id: \.transcriptStartOffset) { turn in
-                    let speaker = reading.speaker(for: turn)
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            if let speaker, let identity = turn.recordingSpeakerIdentity, let entry = byIdentity[identity] {
-                                Button { editingSpeaker = TranscriptSpeakerSelection(entries: [entry], row: turn) } label: {
-                                    speakerBadge(speaker.label, color: speaker.color(dark: colorScheme == .dark), editable: true)
-                                }.buttonStyle(.borderless).accessibilityLabel(L10n.text("Edit speaker: \(speaker.label)"))
-                            } else {
-                                speakerBadge(speaker?.label ?? (turn["attribution"].text == "overlap"
-                                    ? L10n.text("Overlapping speech") : L10n.text("Unassigned speech")),
-                                    color: speaker?.color(dark: colorScheme == .dark) ?? .secondary)
-                            }
-                            if showTimes, let start = turn["start"].seconds, start < Double(Int.max) {
-                                let seconds = Int(start)
-                                let time = String(format: "%02d:%02d", seconds / 60, seconds % 60)
-                                if let onSeek {
-                                    Button(time) { onSeek(start) }.buttonStyle(.borderless).font(.caption.monospacedDigit())
-                                } else { Text(time).font(.caption.monospacedDigit()) }
-                            }
-                        }
-                        Text(turn["text"].text).textSelection(.enabled)
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(visible, id: \.transcriptStartOffset) { turn in
+                        Divider()
+                        turnRow(turn, speaker: reading.speaker(for: turn),
+                                entry: turn.recordingSpeakerIdentity.flatMap { byIdentity[$0] })
                     }
                 }
             }.sheet(item: $editingSpeaker) { selection in
@@ -502,20 +474,72 @@ struct RecordingTranscriptTurns: View {
         }
     }
 
-    private func speakerBadge(_ title: String, color: Color, editable: Bool = false) -> some View {
-        HStack(spacing: 6) {
-            Text(title)
-            if editable { Image(systemName: "pencil").font(.caption) }
-        }.font(.subheadline.weight(.bold)).foregroundStyle(color)
-            .padding(.horizontal, 8).padding(.vertical, 3)
-            .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 5))
-            .frame(minHeight: editable ? 44 : nil).contentShape(Rectangle())
+    private func speakerFilters(_ speakers: [RecordingSpeakerReading.Speaker], reading: RecordingSpeakerReading,
+                                editable: [TranscriptEditableSpeaker]) -> some View {
+        DisclosureGroup {
+            ForEach(speakers) { speaker in
+                let included = !reading.excluded.contains(speaker.id)
+                let entries = editable.filter { $0.speaker.id == speaker.id }
+                HStack {
+                    Button { reading.toggle(speaker.id) } label: {
+                        Label(speaker.label, systemImage: included ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(speaker.color(dark: colorScheme == .dark))
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityAddTraits(included ? .isSelected : [])
+                    if !entries.isEmpty {
+                        Button { editingSpeaker = TranscriptSpeakerSelection(entries: entries, row: nil) } label: {
+                            Image(systemName: "pencil").frame(minWidth: 44, minHeight: 44)
+                        }.buttonStyle(.borderless).accessibilityLabel(L10n.text("Edit speaker: \(speaker.label)"))
+                    }
+                }.font(.subheadline)
+            }
+        } label: {
+            HStack {
+                Label(L10n.text("Filter speakers"), systemImage: "line.3.horizontal.decrease")
+                Spacer()
+                Text("\(speakers.filter { !reading.excluded.contains($0.id) }.count) / \(speakers.count)")
+                    .monospacedDigit().foregroundStyle(.secondary)
+            }.font(.subheadline).frame(minHeight: 44)
+        }
     }
 
-    private func editButton(_ speaker: RecordingSpeakerReading.Speaker, entries: [TranscriptEditableSpeaker], row: JSONValue? = nil) -> some View {
-        Button { editingSpeaker = TranscriptSpeakerSelection(entries: entries, row: row) } label: {
-            Image(systemName: "pencil").frame(minWidth: 44, minHeight: 44)
-        }.buttonStyle(.borderless).accessibilityLabel(L10n.text("Edit speaker: \(speaker.label)"))
+    private func turnRow(_ turn: JSONValue, speaker: RecordingSpeakerReading.Speaker?,
+                         entry: TranscriptEditableSpeaker?) -> some View {
+        let color = speaker?.color(dark: colorScheme == .dark) ?? .secondary
+        let label = speaker?.label ?? (turn["attribution"].text == "overlap"
+            ? L10n.text("Overlapping speech") : L10n.text("Unassigned speech"))
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                if let entry {
+                    Button { editingSpeaker = TranscriptSpeakerSelection(entries: [entry], row: turn) } label: {
+                        turnLabel(label, color: color, editable: true)
+                            .frame(minHeight: 44).contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityLabel(L10n.text("Edit speaker: \(label)"))
+                } else {
+                    turnLabel(label, color: color, editable: false)
+                }
+                if showTimes, let start = turn["start"].seconds, start < Double(Int.max) {
+                    let time = Duration.seconds(start.rounded(.down)).formatted(
+                        .time(pattern: start >= 3600 ? .hourMinuteSecond : .minuteSecond(padMinuteToLength: 2)))
+                    if let onSeek {
+                        Button(time) { onSeek(start) }.buttonStyle(.borderless)
+                            .font(.caption.monospacedDigit()).frame(minHeight: 44)
+                    } else { Text(time).font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
+                }
+            }
+            Text(turn["text"].text).font(.body).lineSpacing(3).textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+        }.padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func turnLabel(_ label: String, color: Color, editable: Bool) -> some View {
+        HStack(spacing: 6) {
+            Circle().fill(color).frame(width: 7, height: 7).accessibilityHidden(true)
+            Text(label).font(.subheadline.weight(.semibold)).foregroundStyle(color)
+            if editable { Image(systemName: "pencil").font(.caption).foregroundStyle(.secondary) }
+        }
     }
 
     private func editableSpeakers(_ reading: RecordingSpeakerReading) -> [TranscriptEditableSpeaker] {

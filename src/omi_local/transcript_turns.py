@@ -10,6 +10,17 @@ EXPORTED_SPEAKER = re.compile(r"^(Speaker (?:\d{1,4}|[A-Z])):\s+(.+)$", re.DOTAL
 PLACEHOLDER_LABELS = {"unassigned speaker", "unknown speaker", "unassigned speech"}
 
 
+def continues_sentence(previous: dict, following: dict, gap: str = "") -> bool:
+    # A pause can mark a reply on another track even when ASR omitted punctuation.
+    before = previous["text"] + gap
+    prior = before.rstrip()
+    if (len(prior) >= 240 or "\n" in before[len(prior):]
+            or prior.rstrip("\"'”’)]»").endswith((".", "!", "?", "。", "！", "？"))):
+        return False
+    end, start = previous.get("end"), following.get("start")
+    return end is None or start is None or 0 <= start - end < 1.5
+
+
 def _valid_seconds(value, duration):
     return type(value) in (int, float) and 0 <= value <= duration and math.isfinite(value)
 
@@ -37,7 +48,9 @@ def _segment_turns(row: dict, text: str) -> list[dict]:
         return []
     duration = (datetime.fromisoformat(row["ended_at"])
                 - datetime.fromisoformat(row["started_at"])).total_seconds()
+    start_limit = duration + 1 if row.get("source_kind") == "parrot_export" else duration
     turns, offset, previous = [], 0, 0
+    anchored = False
     speakers = {}
     speaker_fields = ("speaker_name", "speaker_label", "speaker_number")
     for segment in segments:
@@ -46,6 +59,17 @@ def _segment_turns(row: dict, text: str) -> list[dict]:
         body = segment["text"].strip()
         if not body:
             continue
+        left, right = segment.get("start_offset"), segment.get("end_offset")
+        # A partial alignment still locates the words on either side of a gap.
+        # Only explicit, exact character anchors may skip unmatched source text.
+        exact = (type(left) is int and type(right) is int and offset <= left < right <= len(text)
+                 and text[left:right] == segment["text"])
+        if exact:
+            anchored = True
+            if text[offset:left].strip():
+                turns.append({"text": text[offset:left], "start_offset": offset,
+                              "end_offset": left})
+            offset = left
         start = offset
         while start < len(text) and text[start].isspace():
             start += 1
@@ -55,8 +79,8 @@ def _segment_turns(row: dict, text: str) -> list[dict]:
         has_identity = type(identity) in (int, str) and identity != ""
         prefix_label = name or label or (f"Speaker {identity}" if has_identity else None)
         prefix = f"{prefix_label}: " if prefix_label else ""
-        prefixed = bool(prefix and text.startswith(prefix + body, start))
-        evidence = prefix + body if prefixed else body
+        prefixed = bool(prefix and text.startswith(prefix + segment["text"].rstrip(), start))
+        evidence = prefix + segment["text"].rstrip() if prefixed else body
         if not text.startswith(evidence, start):
             return []
         offset = start + len(evidence)
@@ -72,17 +96,18 @@ def _segment_turns(row: dict, text: str) -> list[dict]:
         timestamp, end = segment.get("start"), segment.get("end")
         # Speaker-grouped exports may jump backwards in time. Keep real turn
         # times so clients can interleave them without reordering stored text.
-        if (_valid_seconds(timestamp, duration)
-                and (previous <= timestamp or name or label or has_identity)):
+        if (_valid_seconds(timestamp, start_limit)
+                and (previous <= timestamp or name or label or has_identity
+                     or row.get("source_kind") == "parrot_export")):
             turn["start"] = timestamp
             previous = max(previous, timestamp)
             if _valid_seconds(end, duration) and timestamp < end:
                 turn["end"] = end
         # Unattributed word alignment is not a sequence of speaker changes.
-        if (turns and segment.get("kind") == "word" and not (name or label) and identity is None
+        if (turns and segment.get("kind") == "word" and "start" in turn and "end" in turns[-1]
+                and not (name or label) and identity is None
                 and not any(key in turns[-1] for key in speaker_fields)
-                and len(turns[-1]["text"]) < 240
-                and not turns[-1]["text"].rstrip().endswith((".", "?", "!"))):
+                and continues_sentence(turns[-1], turn, text[turns[-1]["end_offset"]:start])):
             turns[-1]["text"] = text[turns[-1]["start_offset"]:offset]
             turns[-1]["end_offset"] = offset
             if "start" in turns[-1] and "end" in turns[-1] and "end" in turn:
@@ -92,7 +117,9 @@ def _segment_turns(row: dict, text: str) -> list[dict]:
             continue
         turns.append(turn)
     if text[offset:].strip():
-        return []
+        if not anchored:
+            return []
+        turns.append({"text": text[offset:], "start_offset": offset, "end_offset": len(text)})
     return turns
 
 
@@ -160,7 +187,7 @@ def saved_speaker_turns(memory, rows: list[dict], db=None) -> dict[str, list[dic
     active = [row for row in rows if row["state"] == "done" and row.get("text")]
     if not active:
         return {}
-    projections = memory.recaps.speaker_projection(Conversation(active), db)
+    projections = memory.recaps.speaker_projection(Conversation(active), db, for_reading=True)
     result = {source_id: [] for source_id, projection in projections.items()
               if projection["state"] == "ready"}
     seen = set()

@@ -52,6 +52,73 @@ def members(client, key, **params):
     return result.json()
 
 
+@pytest.mark.parametrize("surface", ["source", "merged", "session"])
+def test_recording_summary_translation_reads_saved_prose_and_rejects_stale_topics(client, surface):
+    memory = client.app.state.memory
+    recording_id = str(uuid4())
+    transcript = "The team checks the budget before the next meeting."
+    options = {"kind": "manual_upload", "source_metadata": {
+        "recording_id": recording_id, "part_index": 0, "part_count": 1,
+    }} if surface == "merged" else {}
+    key = recording(client, text=transcript, duration=1, **options)
+    details = {
+        "title": "Budget review", "context": "budget", "summary_sources": 1,
+        "recording_summary": "The team reviewed the budget for the project.",
+        "sections": [
+            {"title": "Budget", "start_offset": 0, "end_offset": 16,
+             "summary": "The approved budget remains unchanged."},
+            {"title": "Budget", "start_offset": 16, "end_offset": 26,
+             "summary": "The team will review the budget again next week."},
+            {"title": "Meeting", "start_offset": 26, "end_offset": len(transcript),
+             "summary": "The next meeting is on Friday."},
+        ],
+    }
+
+    def save_details():
+        with memory.store.connect() as db:
+            db.execute("UPDATE audio SET topic_details=? WHERE id=?", (json.dumps(details), key))
+
+    save_details()
+    calls = []
+
+    async def translate(text, language):
+        calls.append((text, language))
+        return "Teamet gennemgik projektets budget."
+
+    memory.inference.translate = translate
+    client.patch("/v1/settings", json={"translation_languages": ["da", "fr"]})
+    base = {"source": f"/v1/transcripts/{key}", "merged": f"/v1/recordings/{recording_id}",
+            "session": f"/v1/recording-groups/{key}"}[surface]
+    params = {"day": "2026-10-16", "q": "budget"} if surface == "session" else {}
+    snapshot = (members(client, key, q="budget")["recording"] if surface == "session"
+                else client.get(base).json())
+    params["summary_revision"] = snapshot["summary_revision"]
+    path = f"{base}/summary-translation"
+    lookup = client.get(path, params=params)
+    assert lookup.status_code == 200, lookup.text
+    assert lookup.json()["available_languages"] == ["da", "fr"]
+    assert lookup.json()["translation"] is None
+    assert not calls
+
+    overview = client.post(path, params=params).json()["translation"]
+    assert client.get(path, params=params).json()["translation"] == overview
+    assert calls == [(details["recording_summary"], "da")]
+
+    chapter = params | {"start_offset": 0, "end_offset": 26, "language": "fr"}
+    assert client.post(path, params=chapter).json()["translation"]["language"] == "fr"
+    assert set(calls[1:]) == {(section["summary"], "fr") for section in details["sections"][:2]}
+    assert client.get(path, params=chapter | {"end_offset": len(transcript)}).status_code == 404
+    assert client.post(path, params=chapter | {"language": "de"}).status_code == 422
+
+    details["recording_summary"] = "The team prepared a revised budget for the project."
+    save_details()
+    assert client.get(path, params=params).status_code == 409
+    assert client.post(path, params=chapter).status_code == 409
+    assert memory.store.get_audio(key)["text"] == transcript
+    with memory.store.connect() as db:
+        assert not db.execute("SELECT 1 FROM summary_translations").fetchall()
+
+
 def test_nearby_recordings_form_one_group_before_pagination(client):
     ids = [recording(client, AT + timedelta(minutes=index)) for index in range(40)]
     later = recording(client, AT + timedelta(hours=2))
@@ -304,6 +371,7 @@ def test_parrot_pair_is_one_recording_with_one_seekable_mix(client, archive):
     assert detail["total"] == 2 and detail["chapters"] == []
     mixed = detail["recording"]
     assert mixed["text"] == "Remote speaker.\nLocal speaker."
+    assert mixed["has_untimed_speech"]
     assert mixed["audio_available"] and mixed["sections"] == mixed["interruptions"] == []
     assert mixed["duration_seconds"] == 5 and mixed["ended_at"] == group["ended_at"]
     params = {"day": "2026-10-16", "archive": archive, "version": mixed["audio_version"]}
@@ -327,6 +395,42 @@ def test_parrot_pair_is_one_recording_with_one_seekable_mix(client, archive):
         with wave.open(io.BytesIO(original.content)) as wav:
             assert wav.getnframes() == 64000
             assert wav.readframes(1) == level.to_bytes(2, "little")
+
+
+def test_parallel_parrot_sentences_use_mixed_time_and_keep_original_offsets(client):
+    remote = parrot(client, "system", level=2)
+    local = parrot(client, "mic", at=AT + timedelta(seconds=1))
+    store = client.app.state.memory.store
+    store.complete(remote, "Ready thanks", [
+        {"kind": "word", "text": "Ready", "start_offset": 0, "end_offset": 5,
+         "start": 0.1, "end": 0.5},
+        {"kind": "word", "text": "thanks", "start_offset": 6, "end_offset": 12,
+         "start": 3.2, "end": 3.8},
+    ])
+    store.complete(local, "Yes!", [{"text": "Yes!", "start": 0.2, "end": 1.1}])
+    mixed = members(client, remote)["recording"]
+    turns = mixed["transcript_turns"]
+    assert not mixed["has_untimed_speech"]
+    assert [(t["text"], t["start"], t["source_part"]) for t in turns] == [
+        ("Ready", 0.1, remote), ("Yes!", 1.2, local), ("thanks", 3.2, remote),
+    ]
+    assert all(mixed["text"][t["start_offset"]:t["end_offset"]] == t["text"] for t in turns)
+    assert turns[0]["speaker_edit"] == turns[2]["speaker_edit"]
+    assert turns[1]["speaker_edit"] != turns[0]["speaker_edit"]
+
+    # An unaligned phrase stays after its own track's preceding words even
+    # when the other track starts speaking first.
+    store.complete(remote, "Ready perhaps thanks", [
+        {"kind": "word", "text": "Ready", "start_offset": 0, "end_offset": 5,
+         "start": 2.2, "end": 2.5},
+        {"kind": "word", "text": "thanks", "start_offset": 14, "end_offset": 20,
+         "start": 3.2, "end": 3.8},
+    ])
+    mixed = members(client, remote)["recording"]
+    assert mixed["has_untimed_speech"]
+    assert [(t["text"].strip(), t.get("start")) for t in mixed["transcript_turns"]] == [
+        ("Yes!", 1.2), ("Ready", 2.2), ("perhaps", None), ("thanks", 3.2),
+    ]
 
 
 @pytest.mark.parametrize("case", ("other timestamp", "no overlap", "ambiguous", "invalid date"))

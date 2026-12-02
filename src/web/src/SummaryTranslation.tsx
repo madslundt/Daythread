@@ -20,3 +20,18 @@ export function SummaryTranslation({ outputId, original, children, renderContent
       </> : children ?? <RichText text={original} />
     } />;
 }
+
+export function RecordingSummary({ original, base, revision, query, section }: {
+  original: string; base: string; revision?: string | null; query?: string;
+  section?: { start_offset: number; end_offset: number };
+}) {
+  if (!revision) return <p className="transcript-text">{original}</p>;
+  const params = new URLSearchParams(query);
+  params.set("summary_revision", revision);
+  if (section) {
+    params.set("start_offset", String(section.start_offset));
+    params.set("end_offset", String(section.end_offset));
+  }
+  const path = `${base}/summary-translation?${params}`;
+  return <TranscriptTranslation key={path} sourceId={base} original={original} content="summary" translationPath={path} />;
+}

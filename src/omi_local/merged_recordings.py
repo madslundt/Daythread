@@ -19,6 +19,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 
 from .blob_storage import audio_is_present
+from .recording_summary_translation import recording_summary_revision
 from .source_matching import MANUAL_UPLOAD_SQL
 from .transcript_turns import saved_speaker_turns, transcript_turns
 
@@ -184,7 +185,7 @@ class Recording:
             == context_counts[detail.get("context")] for detail in digests
         ):
             summary = "\n\n".join(dict.fromkeys(detail["recording_summary"] for detail in digests))
-        return {
+        result = {
             "id": self.id, "title": next((detail["title"] for detail in details
                                           if detail.get("title")), self.rows[0]["source_id"]),
             "started_at": metadata.get("recording_started_at", self.rows[0]["started_at"]),
@@ -198,6 +199,9 @@ class Recording:
             "audio_available": available, "audio_availability": availability,
             "transcript_version": version,
         }
+        if summary_revision := recording_summary_revision(result):
+            result["summary_revision"] = summary_revision
+        return result
 
 
 def load_recording(store: Store, recording_id: str, db=None) -> Recording:

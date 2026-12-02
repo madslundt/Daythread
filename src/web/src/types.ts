@@ -32,6 +32,7 @@ export type Source = {
   text: string | null;
   title?: string | null;
   recording_summary?: string | null;
+  summary_revision?: string | null;
   transcript_turns?: TranscriptTurn[];
   sections?: { title: string; start_offset: number; end_offset: number;
     chapter_id?: string; start_seconds?: number; end_seconds?: number; summary?: string }[];

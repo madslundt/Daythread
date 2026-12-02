@@ -2,7 +2,10 @@
 
 import json
 import math
+import unicodedata
 from datetime import datetime
+
+from .transcript_turns import continues_sentence
 
 SAMPLE_RATE = 16000
 
@@ -78,6 +81,7 @@ def project_utterances(
     rows: list[dict],
     ready: bool,
     speakers: list[dict],
+    *, for_reading: bool = False,
 ) -> list[dict]:
     """Project exact timed transcript segments onto source-local speaker turns."""
     result = []
@@ -212,7 +216,35 @@ def project_utterances(
                 }
             )
         result.extend(source_items)
-    return coalesce_utterances(result)
+    return reading_utterances(result) if for_reading else coalesce_utterances(result)
+
+
+def reading_utterances(pieces: list[dict]) -> list[dict]:
+    """Keep sentence and pause boundaries available for interleaving parallel tracks."""
+    output = []
+    for piece in pieces:
+        if (not output or output[-1]["source_id"] != piece["source_id"]
+                or output[-1]["end_offset"] != piece["start_offset"]):
+            output.append(dict(piece))
+            continue
+        prior = output[-1]
+        # Alignment can leave punctuation and spaces between timed words.
+        # Keep them with the preceding text, including at a speaker change.
+        separator = (piece["attribution"] == "unknown" and piece["start"] is None
+                     and all(c.isspace() or unicodedata.category(c).startswith("P")
+                             for c in piece["text"]))
+        same_sentence = (prior["attribution"] == piece["attribution"]
+                         and prior["speaker_id"] == piece["speaker_id"]
+                         and prior["end"] is not None and piece["start"] is not None
+                         and continues_sentence(prior, piece))
+        if separator or same_sentence:
+            prior["text"] += piece["text"]
+            prior["end_offset"] = piece["end_offset"]
+            if same_sentence:
+                prior["end"] = piece["end"]
+        else:
+            output.append(dict(piece))
+    return output
 
 
 def coalesce_utterances(utterances: list[dict]) -> list[dict]:

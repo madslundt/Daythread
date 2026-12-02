@@ -3411,5 +3411,6 @@
   "whole-recording alignment is not enabled in active settings": "l’alignement de l’enregistrement complet n’est pas activé dans les paramètres actifs",
   "word text anchors are invalid": "les repères textuels du mot sont incorrects",
   "word timing bounds are invalid": "les limites temporelles du mot sont incorrectes",
-  "Selected recording text changed; retry the request": "Le texte de l’enregistrement sélectionné a changé. Réessayez"
+  "Selected recording text changed; retry the request": "Le texte de l’enregistrement sélectionné a changé. Réessayez",
+  "Some passages have no timestamps. Their place in the conversation is approximate.": "Certains passages n’ont pas d’horodatage. Leur position dans la conversation est approximative."
 }

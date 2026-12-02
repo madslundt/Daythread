@@ -49,20 +49,22 @@ def normalize_meeting(meeting: ParrotMeeting) -> VendorRecording:
     if not meeting.transcript:
         raise HTTPException(422, "Enable Include the full transcript in Parrot's webhook settings")
     segments = []
-    text = []
     for turn in meeting.transcript:
         minutes, seconds = map(int, turn.time.split(":"))
         start = minutes * 60 + seconds
-        if (not turn.text.strip() or "\x00" in turn.text or start > meeting.duration_seconds + 1
-                or (segments and start < segments[-1].start)):
+        if not turn.text.strip() or "\x00" in turn.text or start > meeting.duration_seconds + 1:
             raise ValueError("Invalid Parrot transcript turn")
         # Point timestamps preserve the supplied starts without fabricating end times.
         segments.append(TranscriptSegment(
             start=start, end=start, text=turn.text, speaker_name=turn.speaker or None,
             speaker_id=turn.speaker or None,
         ))
-        text.append(f"{turn.speaker}: {turn.text}" if turn.speaker else turn.text)
-    transcript = "\n".join(text)
+    # Parrot can deliver one speaker's track before the other. Floored offsets
+    # can tie, so retain delivery order within the same second.
+    segments.sort(key=lambda segment: segment.start)
+    transcript = "\n".join(
+        f"{s.speaker_name}: {s.text}" if s.speaker_name else s.text for s in segments
+    )
     transcript.encode("utf-8")  # Reject unpaired JSON surrogate escapes before persistence.
     return VendorRecording(
         source_id=str(meeting.id), started_at=meeting.date,

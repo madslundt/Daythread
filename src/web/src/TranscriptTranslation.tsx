@@ -26,15 +26,16 @@ export function TranscriptPassage({ source, section, onSeek, reading, fullTurns 
     renderText={(text, translated) => translated ? <p className="transcript-text">{text}</p> : originalTurns} />;
 }
 
-export function TranscriptTranslation({ sourceId, original, passage, content = "transcript", renderText, renderFollowing, forceOriginal }: {
+export function TranscriptTranslation({ sourceId, original, passage, content = "transcript", translationPath, renderText, renderFollowing, forceOriginal }: {
   sourceId: string; original: string; passage?: TranslationPassage;
   forceOriginal?: boolean;
   content?: "transcript" | "summary";
+  translationPath?: string;
   renderText?: (text: string, translated: boolean, translation?: NonNullable<TranscriptTranslationData["translation"]>, language?: string) => ReactNode;
   renderFollowing?: (language?: string) => ReactNode;
 }) {
-  const requests = useMemo(() => new TranscriptTranslationRequests(sourceId, passage, content),
-    [sourceId, passage?.start_offset, passage?.end_offset, passage?.transcript_version, content]);
+  const requests = useMemo(() => new TranscriptTranslationRequests(sourceId, passage, content, translationPath),
+    [sourceId, passage?.start_offset, passage?.end_offset, passage?.transcript_version, content, translationPath]);
   const busy = useRef(false);
   const operation = useRef(0);
   const generationTarget = useRef<string | undefined>(undefined);

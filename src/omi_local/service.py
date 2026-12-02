@@ -23,6 +23,7 @@ from .hybrid import HybridRetriever, bound_sources
 from .imported_meetings import contains_source
 from .inference import Inference, InferenceError, validate_citations
 from .recaps import Recaps
+from .recording_summary_translation import recording_summary_revision
 from .retrieval import archive_recall, contextual_query, date_scope, topic_query
 from .settings import Settings
 from .source_provenance import public_metadata
@@ -86,6 +87,8 @@ def public_source(row: dict, *, attributed: list[dict] | None = None) -> dict:
         result[key] = row.get(key)
     result["audio_availability"] = audio_availability(row)
     result["transcript_version"] = row.get("transcript_version")
+    if summary_revision := recording_summary_revision(result):
+        result["summary_revision"] = summary_revision
     for field in ("matches", "context_for"):
         if field in row:
             result[field] = row[field]

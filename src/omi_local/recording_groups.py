@@ -2,6 +2,7 @@
 
 import json
 import re
+from contextlib import nullcontext
 from datetime import datetime
 
 from .conversation_state import finished_file
@@ -141,7 +142,7 @@ def tracks_overlap(left: list[dict], right: list[dict]) -> bool:
 
 def recording_groups(
     store, start, end, query, limit, offset, group_id=None, zone_id=None, tag_id=None,
-    playback=False, archive=False, speaker_evidence=None,
+    playback=False, archive=False, speaker_evidence=None, db=None,
 ):
     filters, args = ["1=1"], []
     if not archive or query:
@@ -151,8 +152,9 @@ def recording_groups(
         filters.append("text LIKE ? ESCAPE '\\'")
         escaped = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         args.append(f"%{escaped}%")
-    with store.connect() as db:
-        db.execute("BEGIN")
+    with (store.connect() if db is None else nullcontext(db)) as db:
+        if not db.in_transaction:
+            db.execute("BEGIN")
         zone_sql, zone_args = zone_filter(db, zone_id)
         filters.append(zone_sql)
         args.extend(zone_args)

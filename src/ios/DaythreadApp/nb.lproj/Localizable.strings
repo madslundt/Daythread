@@ -3265,3 +3265,4 @@
 "Saved transcript only. Playback is turned off because the evidence has changed." = "Kun lagret transkripsjon. Avspilling er slått av fordi kildegrunnlaget er endret.";
 "Transcript excerpts" = "Transkripsjonsutdrag";
 "Full transcript and audio" = "Hele transkripsjonen og lyden";
+"Some passages have no timestamps. Their place in the conversation is approximate." = "Noen avsnitt mangler tidsstempler. Plasseringen deres i samtalen er omtrentlig.";

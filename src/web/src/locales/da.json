@@ -3411,5 +3411,6 @@
   "whole-recording alignment is not enabled in active settings": "justering af hele optagelsen er ikke slået til i de aktive indstillinger",
   "word text anchors are invalid": "ordets tekstankre er ugyldige",
   "word timing bounds are invalid": "ordets tidsgrænser er ugyldige",
-  "Selected recording text changed; retry the request": "Teksten i den valgte optagelse er ændret. Prøv igen"
+  "Selected recording text changed; retry the request": "Teksten i den valgte optagelse er ændret. Prøv igen",
+  "Some passages have no timestamps. Their place in the conversation is approximate.": "Nogle passager mangler tidsstempler. Deres placering i samtalen er omtrentlig."
 }

@@ -1,6 +1,40 @@
 import SwiftUI
 import OmiCore
 
+struct RecordingSummaryText: View {
+    let text: String
+    let base: String
+    let revision: String
+    var query: [String: String] = [:]
+    var startOffset: Int? = nil
+    var endOffset: Int? = nil
+
+    var body: some View {
+        if revision.isEmpty || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            TopicSummaryText(text: text)
+        } else {
+            let path = base + "/summary-translation"
+            let parameters = parameters
+            let identity = path + "?" + parameters.sorted { $0.key < $1.key }
+                .map { "\($0.key)=\($0.value)" }.joined(separator: "&")
+            SummaryTranslationView(output: .object(["output_id": .string(identity), "summary": .string(text)]),
+                                   translationPath: path, query: parameters) {
+                Text(text).textSelection(.enabled)
+            }
+        }
+    }
+
+    private var parameters: [String: String] {
+        var result = query
+        result["summary_revision"] = revision
+        if let startOffset, let endOffset {
+            result["start_offset"] = String(startOffset)
+            result["end_offset"] = String(endOffset)
+        }
+        return result
+    }
+}
+
 /// Collapsed recaps contain plain text only, so hidden topic links are never focusable.
 struct RecapOverviewDisclosure<Content: View>: View {
     let text: String
@@ -42,6 +76,8 @@ struct SummaryTranslationView<Original: View>: View {
     private let translationIsCompatible: ((JSONValue) -> Bool)?
     private let onContentLanguageChange: ((String?) -> Void)?
     private let languageLabel: String
+    private let translationPath: String?
+    private let query: [String: String]
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.locale) private var interfaceLocale
@@ -64,9 +100,11 @@ struct SummaryTranslationView<Original: View>: View {
     @State private var loadedScope = ""
     @State private var regenerationRequired = false
 
-    init(output: JSONValue, @ViewBuilder original: @escaping () -> Original) {
+    init(output: JSONValue, translationPath: String? = nil, query: [String: String] = [:],
+         @ViewBuilder original: @escaping () -> Original) {
         self.output = output; self.original = original; renderedContent = nil; translationIsCompatible = nil; onContentLanguageChange = nil
         languageLabel = L10n.source("Summary language")
+        self.translationPath = translationPath; self.query = query
     }
 
     init(output: JSONValue, languageLabel: String = L10n.source("Summary language"), translationIsCompatible: ((JSONValue) -> Bool)? = nil,
@@ -76,6 +114,7 @@ struct SummaryTranslationView<Original: View>: View {
         self.translationIsCompatible = translationIsCompatible
         self.onContentLanguageChange = onContentLanguageChange
         self.languageLabel = languageLabel
+        translationPath = nil; query = [:]
         original = { renderedContent(nil, false) }
     }
 
@@ -93,8 +132,10 @@ struct SummaryTranslationView<Original: View>: View {
         [model.archiveIdentity, model.archiveRevision, outputID, output["summary"].text].joined(separator: "|")
     }
     private var loadKey: String { scopeKey + "|" + refresh.uuidString }
-    private var path: String { "v1/outputs/\(outputID)/translation" }
-    private var translationQuery: [String: String] { language.isEmpty ? [:] : ["language": language] }
+    private var path: String { translationPath ?? "v1/outputs/\(outputID)/translation" }
+    private var translationQuery: [String: String] {
+        language.isEmpty ? query : query.merging(["language": language]) { _, new in new }
+    }
     private var contentLanguage: String? { showingTranslation && hasTranslation && loadedScope == scopeKey ? language : nil }
 
     var body: some View {
@@ -187,7 +228,7 @@ struct SummaryTranslationView<Original: View>: View {
             } catch let failure as BackendFailure where failure.status == 422 && !language.isEmpty {
                 try Task.checkCancellation()
                 guard requestID == request, model.archiveIdentity == identity, scopeKey == scope else { return }
-                result = try await model.client().request(path)
+                result = try await model.client().request(path, query: query)
             }
             guard !Task.isCancelled, requestID == request, model.archiveIdentity == identity, scopeKey == scope else { return }
             apply(result); loaded = true

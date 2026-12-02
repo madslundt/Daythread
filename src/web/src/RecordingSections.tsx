@@ -8,6 +8,7 @@ import { groupTopicRuns } from "./topicOccurrences";
 import { RecordingTopicList } from "./RecordingTopicList";
 import { playbackTime } from "./recordingWaveform";
 import { TopicReading } from "./TopicReading";
+import { RecordingSummary } from "./SummaryTranslation";
 import { useSourceTurns, useSpeakerFilters, useSpeakerReading, type SpeakerReading } from "./RecordingTranscript";
 
 type SpeakerProps = { reading?: SpeakerReading; fullTurns?: TranscriptTurn[]; showingTranscript?: boolean };
@@ -42,7 +43,7 @@ function CompactTopics({ source, onSeek, onPlay, selectedOffset, onSelectOffset,
     <h3>{t("Topics")}</h3>
     <RecordingTopicList topics={topics.map((topic) => ({ key: topic.key, title: topic.title,
       occurrences: topic.occurrences.map(([section]) => ({ id: String(section.start_offset),
-         label: section.start_seconds === undefined ? "—" : playbackTime(section.start_seconds),
+         label: section.start_seconds == null ? undefined : playbackTime(section.start_seconds),
          play: canPlay && onPlay && section.start_seconds != null ? () => onPlay(section.start_seconds!) : undefined })) }))}
       selected={active ? String(active.start_offset) : undefined} onSelect={(id) => {
         const span = spans.find((span) => String(span.start_offset) === id);
@@ -73,7 +74,8 @@ function RecordingTopicReader({ source, section, onSeek, hasPlayBookmark, showin
   const turns = useSourceTurns(source, !speakerProps.reading);
   const local = useSpeakerReading(speakerProps.reading ? undefined : turns, source.id, filters, canPlay);
   const reading = speakerProps.reading ?? local;
-  const summary = section.summary?.trim() ? <p className="transcript-text">{section.summary}</p> : null;
+  const summary = section.summary?.trim() ? <RecordingSummary original={section.summary}
+    base={`/v1/transcripts/${encodeURIComponent(source.id)}`} revision={source.summary_revision} section={section} /> : null;
   const transcript = () => <TranscriptPassage source={source} section={section} onSeek={canPlay ? onSeek : undefined}
     reading={reading} fullTurns={speakerProps.fullTurns ?? turns} />;
   return <>

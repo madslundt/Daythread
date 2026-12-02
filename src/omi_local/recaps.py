@@ -295,13 +295,15 @@ class Recaps:
         if shifted:
             store._prune_files()
 
-    def speaker_projection(self, group: Conversation, db=None) -> dict[str, dict]:
+    def speaker_projection(
+        self, group: Conversation, db=None, *, for_reading: bool = False,
+    ) -> dict[str, dict]:
         """Read current source-local diarization evidence in the caller's SQLite snapshot."""
         speakers = self.memory.speakers
         view = self._active_read.get()
         if view is None or (db is not None and db is not view.db):
             with self.read_view(utc_now(), db) as view:
-                return self.speaker_projection(group, view.db)
+                return self.speaker_projection(group, view.db, for_reading=for_reading)
         db = view.db
         snapshot, timeline = view.snapshot, view.timeline
         source_ids = {row["id"] for row in group.sources}
@@ -339,6 +341,7 @@ class Recaps:
                     "speakers": payload["speakers"] if ready else [],
                     "utterances": project_utterances(
                         payload["turns"], scope["rows"], ready, payload["speakers"],
+                        for_reading=for_reading,
                     ),
                 }
             projections[source_id] = projected_scopes[scope_key]

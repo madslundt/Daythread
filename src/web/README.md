@@ -69,7 +69,10 @@ the local summary model. Recordings open on **Summary**, with topics collapsed. 
 when you switch tabs; choose **Full transcript** to return to the whole recording. Use
 **Listen from this topic** to seek without changing what you are reading.
 
-In a transcript, select a speaker label above the text to hide or show their turns.
+Meeting transcripts show timed speech in conversation order. For paired Parrot recordings,
+the microphone and system tracks share one timeline. Passages without timing stay near the
+preceding speech in their track, and the reader indicates when their position is approximate.
+Open **Filter speakers** above the transcript to hide or show a speaker's turns.
 Each topic lists only the people who spoke in it, using the recording's speaker numbers,
 names, and colors. All speakers are shown by default. Playback skips hidden speech where timing is known;
 unassigned or overlapping audio may still play.

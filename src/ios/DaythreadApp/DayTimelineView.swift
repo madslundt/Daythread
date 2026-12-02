@@ -67,7 +67,7 @@ private struct TimelineRecordingSession: View {
             }
             if expanded && recording != .null {
                 MergedRecordingContentView(recording: recording,
-                    audioPath: "v1/recording-groups/\(group["id"].text)/audio",
+                    resourceBase: "v1/recording-groups/\(group["id"].text)",
                     audioQuery: groupQuery.merging(["version": recording["audio_version"].text]) { _, new in new },
                     onRetry: { Task { await load(reset: true) } })
             } else if !chapters.isEmpty {
@@ -225,7 +225,9 @@ private struct RecordingChapterPassage: View {
                     RecordingAudioPlayer(playback: playback, retry: { refresh = UUID() })
                 }
                 TopicReadingView {
-                    TopicSummaryText(text: section["summary"].text)
+                    RecordingSummaryText(text: section["summary"].text,
+                        base: "v1/transcripts/\(source["id"].text)", revision: source["summary_revision"].text,
+                        startOffset: section["start_offset"].integer, endOffset: section["end_offset"].integer)
                 } transcript: {
                     SourceTranscriptView(source: source, editing: false,
                         startOffset: section["start_offset"].integer, endOffset: section["end_offset"].integer,

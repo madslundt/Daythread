@@ -36,7 +36,7 @@ struct MergedRecordingView: View {
                 else { Button(L10n.text("Try again")) { refresh = UUID() } }
             } else if expanded {
                 MergedRecordingContentView(recording: recording,
-                    audioPath: "v1/recordings/\(recordingID)/audio",
+                    resourceBase: "v1/recordings/\(recordingID)",
                     onRetry: { refresh = UUID() })
             }
         } label: {
@@ -77,7 +77,7 @@ struct MergedRecordingView: View {
 /// Shared by finished file uploads and nearby live Omi chunks.
 struct MergedRecordingContentView: View {
     let recording: JSONValue
-    let audioPath: String
+    let resourceBase: String
     var audioQuery: [String: String] = [:]
     var onRetry: () -> Void
     @Environment(AppModel.self) private var model
@@ -119,6 +119,8 @@ struct MergedRecordingContentView: View {
             filters: speakerFilters, canPlay: recording["audio_available"] == .bool(true),
             canSkip: recording["mixed_audio"] != .bool(true) && recording["audio_availability"].text != "partial")
     }
+
+    private var audioPath: String { resourceBase + "/audio" }
 
     private var playbackIdentity: String {
         model.archiveIdentity + model.archiveRevision + audioPath
@@ -191,7 +193,8 @@ struct MergedRecordingContentView: View {
             RecordingReadingPicker(showingTranscript: $showingTranscript)
             if !showingTranscript && !recording["recording_summary"].text.isEmpty {
                 Text(L10n.text("Recording summary")).font(.headline).accessibilityAddTraits(.isHeader)
-                Text(recording["recording_summary"].text).textSelection(.enabled)
+                RecordingSummaryText(text: recording["recording_summary"].text, base: resourceBase,
+                    revision: recording["summary_revision"].text, query: audioQuery)
                 if selectedTranscript != nil {
                     Text(L10n.text("Based on the original part transcripts.")).font(.caption).foregroundStyle(.secondary)
                 }
@@ -273,6 +276,10 @@ struct MergedRecordingContentView: View {
                 if let selectionError { ErrorNote(message: selectionError) }
                 if case .string(let text) = recording["text"] {
                     Text(L10n.text("Full transcript")).font(.headline).accessibilityAddTraits(.isHeader)
+                    if recording["has_untimed_speech"] == .bool(true) {
+                        Text(L10n.text("Some passages have no timestamps. Their place in the conversation is approximate."))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                     RecordingTranscriptTurns(text: text, turns: recording["transcript_turns"].array,
                         onSeek: seek, speakerReading: originalReading, previewPlayback: seek == nil ? nil : playback)
                 } else {
@@ -296,7 +303,9 @@ struct MergedRecordingContentView: View {
                 if showingTranscript {
                     topicTranscript(occurrence)
                 } else {
-                    TopicSummaryText(text: occurrence.summary)
+                    RecordingSummaryText(text: occurrence.summary, base: resourceBase,
+                        revision: recording["summary_revision"].text, query: audioQuery,
+                        startOffset: occurrence.startOffset, endOffset: occurrence.endOffset)
                 }
             }
         }

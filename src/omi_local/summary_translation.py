@@ -5,6 +5,7 @@ import hashlib
 import json
 import re
 from collections.abc import Callable
+from sqlite3 import Connection
 from typing import TYPE_CHECKING
 from uuid import UUID
 
@@ -24,6 +25,8 @@ from .translation import (
 
 if TYPE_CHECKING:
     from .service import Memory
+
+SummarySource = Callable[[Connection], dict]
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS summary_outputs (
@@ -77,10 +80,22 @@ AFTER DELETE ON diary_versions BEGIN
  DELETE FROM summary_outputs WHERE id=OLD.id;
  DELETE FROM summary_output_sources WHERE output_id=OLD.id;
 END;
+CREATE TRIGGER IF NOT EXISTS recording_summary_translation_topic_change
+AFTER UPDATE OF topic_details ON audio WHEN OLD.topic_details IS NOT NEW.topic_details BEGIN
+ DELETE FROM summary_translations WHERE output_id IN (
+ SELECT output_id FROM summary_output_sources WHERE source_id=NEW.id
+ AND substr(output_id,1,18)='recording-summary:');
+ DELETE FROM summary_output_sources WHERE output_id IN (
+ SELECT output_id FROM summary_output_sources WHERE source_id=NEW.id
+ AND substr(output_id,1,18)='recording-summary:');
+END;
 """
 
 
 class SummaryTranslationStore:
+    def summary_source_lookup(self, output_id: str) -> SummarySource:
+        return lambda db: self._summary_source(db, output_id)
+
     def _summary_source(self, db, output_id: str) -> dict:
         evidence = db.execute(
             "SELECT payload FROM output_evidence WHERE id=?", (output_id,)
@@ -124,13 +139,17 @@ class SummaryTranslationStore:
         return {"id": output_id, "text": text, "sources": sources,
                 "summary_version": hashlib.sha256(text.encode()).hexdigest()}
 
-    def summary_translation_source(self, output_id: str) -> dict:
+    def summary_translation_source(self, output_id: str | SummarySource) -> dict:
+        lookup = self.summary_source_lookup(output_id) if isinstance(output_id, str) else output_id
         with self.connect() as db:
-            return self._summary_source(db, output_id)
+            db.execute("BEGIN")
+            return lookup(db)
 
-    def summary_translation(self, source: dict, language: str) -> dict | None:
+    def summary_translation(self, source: dict, language: str,
+                            lookup: SummarySource | None = None) -> dict | None:
         with self.connect() as db:
-            current = self._summary_source(db, source["id"])
+            db.execute("BEGIN")
+            current = (lookup or self.summary_source_lookup(source["id"]))(db)
             if current != source:
                 raise HTTPException(409, "Summary changed; try again")
             row = db.execute(
@@ -157,11 +176,11 @@ class SummaryTranslationStore:
 
     def save_summary_translation(
         self, source: dict, language: str, text: str, fallback_languages: list[str],
-        structure: dict | None = None,
+        structure: dict | None = None, lookup: SummarySource | None = None,
     ) -> dict:
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            current = self._summary_source(db, source["id"])
+            current = (lookup or self.summary_source_lookup(source["id"]))(db)
             if current != source:
                 raise HTTPException(409, "Summary changed; try again")
             setting = db.execute(
@@ -194,7 +213,7 @@ class SummaryTranslationStore:
 
 
 def read_summary_translation(
-    memory: Memory, output_id: str, requested_language: str | None,
+    memory: Memory, output_id: str | SummarySource, requested_language: str | None,
 ) -> tuple[dict, dict]:
     source = memory.store.summary_translation_source(output_id)
     language, languages = translation_targets(memory, requested_language)
@@ -211,7 +230,7 @@ def read_summary_translation(
                  if analysis["language_shares"].get(code.split("-")[0], 0) >= 0.9]
     already = language in redundant
     translation = None if already or not language else memory.store.summary_translation(
-        source, language,
+        source, language, output_id if callable(output_id) else None,
     )
     regenerate = bool(translation and translation["structure"] is None)
     return {
@@ -229,11 +248,12 @@ def read_summary_translation(
 
 
 async def generate_summary_translation(
-    memory: Memory, output_id: UUID, language: str | None = None,
+    memory: Memory, output_id: UUID | SummarySource, language: str | None = None,
 ) -> dict:
+    reference = str(output_id) if isinstance(output_id, UUID) else output_id
     async with memory.translation_lock:
         result, source = await run_in_threadpool(
-            read_summary_translation, memory, str(output_id), language
+            read_summary_translation, memory, reference, language,
         )
         language = result["language"]
         if not language:
@@ -243,7 +263,7 @@ async def generate_summary_translation(
                 409, "Translation languages changed; choose a language and try again"
             )
         result["available_languages"] = list(memory.settings.translation_languages)
-        if memory.store.summary_translation_source(str(output_id)) != source:
+        if await run_in_threadpool(memory.store.summary_translation_source, reference) != source:
             raise HTTPException(409, "Summary changed; try again")
         if result["already_in_target_language"] or result["translation"]:
             return result
@@ -257,8 +277,10 @@ async def generate_summary_translation(
             raise HTTPException(
                 502, "Translation failed. The original summary is available."
             ) from exc
-        result["translation"] = memory.store.save_summary_translation(
+        result["translation"] = await run_in_threadpool(
+            memory.store.save_summary_translation,
             source, language, text, memory.settings.translation_languages, structure,
+            reference if callable(reference) else None,
         )
         result.update(regeneration_required=False, regeneration_reason=None)
         result["available_languages"] = list(memory.settings.translation_languages)

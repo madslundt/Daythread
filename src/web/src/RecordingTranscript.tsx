@@ -202,7 +202,7 @@ export function TranscriptTurns({ text, turns = noTurns, allTurns = turns, onSee
   const local = useSpeakerReading(reading ? undefined : allTurns, text, filters, false);
   const { speakers, excluded, toggle, incomplete } = reading ?? local;
   const ordered = useMemo(() => turnsInPlaybackOrder(turns), [turns]);
-  const visible = ordered.filter((turn) => !turnIsExcluded(turn, excluded));
+  const visible = ordered.filter((turn) => turn.text.trim() && !turnIsExcluded(turn, excluded));
   const hasTimes = visible.some((turn) => turn.start != null);
   const { passageSpeakers, editable, editableByIdentity } = useMemo(() => {
     const present = new Set(ordered.filter((turn) => turn.text.trim()).map(speakerKey));
@@ -212,46 +212,54 @@ export function TranscriptTurns({ text, turns = noTurns, allTurns = turns, onSee
   }, [ordered, speakers]);
   const rowEntry = editingSpeaker?.row && editableByIdentity.get(speakerIdentity(editingSpeaker.row) ?? "");
   const entries = rowEntry ? [rowEntry] : editable.filter((entry) => entry.speaker.key === editingSpeaker?.key);
+  const included = passageSpeakers.filter((speaker) => !excluded.has(speaker.key)).length;
   function editButton(speaker: Speaker, row?: TranscriptTurn) {
     const label = t("Edit speaker: {value0}", { value0: speakerLabel(speaker) });
     return <button className="icon-button recording-edit-speaker" type="button" aria-label={label} title={label}
       onClick={() => setEditingSpeaker({ key: speaker.key, row })}><Icon name="pencil" size={15} /></button>;
   }
   return <>
-    {passageSpeakers.length ? <div className="recording-speaker-filters">
-      <div role="group" aria-label={t("Filter speakers")} className="recording-speaker-list">
-        {passageSpeakers.map((speaker) => <span className="recording-speaker-chip" key={speaker.key}>
-          <button type="button" className="recording-speaker-label" data-speaker-color={speaker.color}
-            aria-pressed={!excluded.has(speaker.key)} onClick={() => toggle(speaker.key)}>{speakerLabel(speaker)}</button>
-          {editable.some((entry) => entry.speaker.key === speaker.key) ? editButton(speaker) : null}
-        </span>)}
-      </div>
-      {incomplete ? <p className="caption" role="status">{t("Some hidden speech will still play if its timing is unclear or it overlaps other audio.")}</p> : null}
+    {passageSpeakers.length || hasTimes ? <div className="transcript-toolbar">
+      {passageSpeakers.length ? <details className="recording-speaker-filters">
+        <summary><Icon name="filter" size={16} />{t("Filter speakers")}
+          <span className="speaker-count">{included} / {passageSpeakers.length}</span><Icon name="chevron-right" size={13} />
+        </summary>
+        <div role="group" aria-label={t("Filter speakers")} className="recording-speaker-list">
+          {passageSpeakers.map((speaker) => <span className="recording-speaker-chip" key={speaker.key}>
+            <button type="button" className="recording-speaker-label" data-speaker-color={speaker.color}
+              aria-pressed={!excluded.has(speaker.key)} onClick={() => toggle(speaker.key)}>{speakerLabel(speaker)}</button>
+            {editable.some((entry) => entry.speaker.key === speaker.key) ? editButton(speaker) : null}
+          </span>)}
+        </div>
+      </details> : null}
+      {hasTimes ? <label className="caption recording-timestamp-option">
+        <input type="checkbox" checked={showTimes} onChange={(event) => setShowTimes(event.target.checked)} />
+        {t("Show timestamps")}
+      </label> : null}
     </div> : null}
+    {incomplete ? <p className="caption" role="status">{t("Some hidden speech will still play if its timing is unclear or it overlaps other audio.")}</p> : null}
     {editingSpeaker && entries.length ? <SpeakerEditor selection={{ entries, row: editingSpeaker.row }} turns={turns}
       allTurns={allTurns} previewSrc={previewSrc} onClose={() => setEditingSpeaker(undefined)} /> : null}
-    {hasTimes ? <label className="caption recording-timestamp-option">
-      <input type="checkbox" checked={showTimes} onChange={(event) => setShowTimes(event.target.checked)} />
-      {t("Show timestamps")}
-    </label> : null}
-    {!turns.length ? <p className="transcript-text">{text}</p> : visible.some((turn) => turn.text.trim()) ? <div className="transcript-text recording-attributed-transcript">
-      {visible.filter((turn) => turn.text.trim()).map((turn) => {
+    {!turns.length ? <p className="transcript-text">{text}</p> : visible.length ? <ol className="recording-attributed-transcript" role="list">
+      {visible.map((turn) => {
         const speaker = speakers.get(speakerKey(turn) ?? "");
-        return <div className="recording-attributed-run" key={turn.start_offset}>
-          {speaker && editableByIdentity.has(speakerIdentity(turn) ?? "") ? <button type="button"
-            className="recording-speaker-label recording-speaker-rename" data-speaker-color={speaker.color}
-            aria-label={t("Edit speaker: {value0}", { value0: speakerLabel(speaker) })}
-            onClick={() => setEditingSpeaker({ key: speaker.key, row: turn })}>{speakerLabel(speaker)} <Icon name="pencil" size={14} /></button>
-            : <span className="caption recording-speaker-label" data-speaker-color={speaker?.color}>{speaker ? speakerLabel(speaker)
-              : turn.attribution === "overlap" ? t("Overlapping speech") : t("Unassigned speech")}</span>}
-          {showTimes && turn.start != null ? onSeek
-            ? <button type="button" className="caption recording-speaker-time text-link"
-              aria-label={`${t("Playback position")} ${playbackTime(turn.start)}`}
-              onClick={() => onSeek(turn.start!)}>{playbackTime(turn.start)}</button>
-            : <span className="caption recording-speaker-time">{playbackTime(turn.start)}</span> : null}
-          <div>{turn.text}</div>
-        </div>;
+        return <li className="recording-attributed-run" key={turn.start_offset}>
+          <div className="transcript-turn-heading">
+            {speaker && editableByIdentity.has(speakerIdentity(turn) ?? "") ? <button type="button"
+              className="recording-speaker-label recording-speaker-rename" data-speaker-color={speaker.color}
+              aria-label={t("Edit speaker: {value0}", { value0: speakerLabel(speaker) })}
+              onClick={() => setEditingSpeaker({ key: speaker.key, row: turn })}>{speakerLabel(speaker)} <Icon name="pencil" size={14} /></button>
+              : <span className="caption recording-speaker-label" data-speaker-color={speaker?.color}>{speaker ? speakerLabel(speaker)
+                : turn.attribution === "overlap" ? t("Overlapping speech") : t("Unassigned speech")}</span>}
+            {showTimes && turn.start != null ? onSeek
+              ? <button type="button" className="caption recording-speaker-time text-link"
+                aria-label={`${t("Playback position")} ${playbackTime(turn.start)}`}
+                onClick={() => onSeek(turn.start!)}>{playbackTime(turn.start)}</button>
+              : <span className="caption recording-speaker-time">{playbackTime(turn.start)}</span> : null}
+          </div>
+          <p>{turn.text}</p>
+        </li>;
       })}
-    </div> : <p className="caption" role="status">{t("No speech from the selected speakers in this passage.")}</p>}
+    </ol> : <p className="caption" role="status">{t("No speech from the selected speakers in this passage.")}</p>}
   </>;
 }

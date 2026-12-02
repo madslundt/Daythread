@@ -466,18 +466,13 @@ def test_speaker_projection_only_returns_source_keys_for_multiple_scopes(client,
         memory.speakers, "resolve", lambda _kind, key, *_args, **_kwargs: scopes[key],
     )
     monkeypatch.setattr(memory.speakers, "load", lambda *_args: None)
-    monkeypatch.setattr(
-        "omi_local.recaps.project_utterances",
-        lambda _turns, scope_rows, _ready, _speakers: [{
-            "source_id": scope_rows[0]["id"], "text": scope_rows[0]["text"],
-            "attribution": "unknown",
-        }],
-    )
     projected = memory.recaps.speaker_projection(group)
     assert set(projected) == {first, second}
     assert {key: value["scope"] for key, value in projected.items()} == {
         key: {"kind": "source", "id": key} for key in (first, second)
     }
+    for key in (first, second):
+        assert [turn["source_id"] for turn in projected[key]["utterances"]] == [key]
 
 
 @pytest.mark.anyio

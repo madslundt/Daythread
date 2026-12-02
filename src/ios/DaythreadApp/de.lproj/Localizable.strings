@@ -3265,3 +3265,4 @@
 "Saved transcript only. Playback is turned off because the evidence has changed." = "Nur gespeichertes Transkript. Die Wiedergabe ist deaktiviert, da sich die Quellen geändert haben.";
 "Transcript excerpts" = "Transkriptausschnitte";
 "Full transcript and audio" = "Vollständiges Transkript und Audio";
+"Some passages have no timestamps. Their place in the conversation is approximate." = "Einige Passagen haben keine Zeitstempel. Ihre Position im Gespräch ist nur ungefähr.";

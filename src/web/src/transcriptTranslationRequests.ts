@@ -51,7 +51,7 @@ export class TranscriptTranslationRequests {
   private readonly scope = profileScope();
 
   constructor(private readonly sourceId: string, private readonly passage?: TranslationPassage,
-    private readonly content: "transcript" | "summary" = "transcript") {}
+    private readonly content: "transcript" | "summary" = "transcript", private readonly translationPath?: string) {}
 
   cancel() {
     this.controller?.abort();
@@ -62,15 +62,17 @@ export class TranscriptTranslationRequests {
     const controller = new AbortController();
     this.controller = controller;
     try {
-      const parameters = new URLSearchParams(this.passage ? {
+      const [path, search] = (this.translationPath ??
+        `/v1/${this.content === "summary" ? "outputs" : "transcripts"}/${encodeURIComponent(this.sourceId)}/translation`).split("?");
+      const parameters = new URLSearchParams(search ?? (this.passage ? {
         start_offset: String(this.passage.start_offset),
         end_offset: String(this.passage.end_offset),
         transcript_version: this.passage.transcript_version,
-      } : {});
+      } : {}));
       if (language) parameters.set("language", language);
       const query = parameters.size ? `?${parameters}` : "";
       const result = await request<TranscriptTranslationData>(
-        `/v1/${this.content === "summary" ? "outputs" : "transcripts"}/${encodeURIComponent(this.sourceId)}/translation${query}`,
+        `${path}${query}`,
         { method, signal: controller.signal }, this.scope,
       );
       return controller.signal.aborted ? undefined : result;

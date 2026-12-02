@@ -90,6 +90,26 @@ def test_retries_preserve_corrections_and_deletions(client):
     assert retry["skipped"] == 1 and retry["items"] == []
 
 
+def test_speaker_grouped_meeting_is_read_as_a_chronological_conversation(client):
+    payload = event(transcript=[
+        {"time": "00:01", "speaker": "Ada", "text": "  Can we ship?"},
+        {"time": "70:05", "speaker": "Ada", "text": "Great."},
+        {"time": "00:02", "speaker": "Bob", "text": "Yes."},
+        {"time": "00:02", "speaker": "", "text": "Friday."},
+    ])
+    response = send(client, payload)
+    assert response.status_code == 200, response.text
+    source = response.json()["items"][0]
+    assert source["text"] == "Ada:   Can we ship?\nBob: Yes.\nFriday.\nAda: Great."
+    detail = client.get(f"/v1/transcripts/{source['id']}").json()
+    assert [(t.get("speaker_name"), t["text"], t["start"]) for t in detail["transcript_turns"]] == [
+        ("Ada", "Can we ship?", 1), ("Bob", "Yes.", 2), (None, "Friday.", 2),
+        ("Ada", "Great.", 4205),
+    ]
+    assert all("end" not in t for t in detail["transcript_turns"])
+    assert send(client, payload).json()["existing"] == 1
+
+
 def test_retention_does_not_restore_old_meetings_on_redelivery(client):
     old = event(date=stamp(AT - timedelta(days=60)))
     first = send(client, old)
@@ -105,6 +125,7 @@ def test_final_turn_accepts_parrots_one_second_duration_rounding(client):
     assert response.status_code == 200, response.text
     row = response.json()["items"][0]
     assert row["segments"][-1]["start"] == 4205
+    assert row["transcript_turns"][-1]["start"] == 4205
     assert row["source_metadata"]["parrot_duration_seconds"] == "4204"
 
 
@@ -164,8 +185,6 @@ def test_signature_verifies_exact_bytes_and_cannot_be_reused_for_altered_body(cl
     {"transcript": [{"time": "80:00", "speaker": "Ada", "text": "hello"}]},
     {"transcript": [{"time": "00:00", "speaker": "Ada", "text": " "}]},
     {"transcript": [{"time": "00:00", "speaker": "Ada", "text": "\ud800"}]},
-    {"transcript": [{"time": "01:00", "text": "First"},
-                    {"time": "00:00", "text": "Out of order"}]},
 ])
 def test_invalid_or_summary_only_meetings_do_not_create_evidence(client, changes):
     response = send(client, event(**changes))

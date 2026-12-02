@@ -69,6 +69,7 @@ from .profiles import DEFAULT_PROFILE, NewProfile, Profiles, selected_profile
 from .recap_api import recap_routes
 from .recording_groups import recording_groups
 from .recording_locations import recording_location_routes
+from .recording_summary_translation import recording_summary_translation_routes
 from .recording_uploads import recording_upload_routes
 from .reprocessing import reprocessing_routes
 from .retrieval import DateScopeError
@@ -237,6 +238,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(inbox_router(memory))
     app.include_router(translation_routes(memory))
     app.include_router(summary_translation_routes(memory))
+    app.include_router(recording_summary_translation_routes(memory))
     app.include_router(display_translation_routes(memory))
     app.include_router(notification_routes(memory))
     app.include_router(generation_routes(lambda: runtime().jobs))

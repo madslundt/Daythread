@@ -37,7 +37,9 @@ def test_structured_generation_sends_the_schema_and_preserves_plain_json_calls(t
     asyncio.run(run())
     schema = requests[0]["response_format"]["json_schema"]
     assert schema["strict"] is True
-    assert set(schema["schema"]["required"]) == {"title", "sections", "continues_previous"}
+    assert set(schema["schema"]["required"]) == {
+        "title", "sections", "continues_previous", "summary",
+    }
     assert schema["schema"]["$defs"]["Topic"]["properties"]["start_quote"]["maxLength"] == 300
     assert "response_format" not in requests[1]
 

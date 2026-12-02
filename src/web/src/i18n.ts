@@ -1,10 +1,4 @@
 import { useSyncExternalStore } from "react";
-import danish from "./locales/da.json";
-import german from "./locales/de.json";
-import spanish from "./locales/es.json";
-import french from "./locales/fr.json";
-import norwegian from "./locales/nb.json";
-import swedish from "./locales/sv.json";
 import interfaceLabels from "../../../config/interface-labels.json";
 import { isManagedOrigin } from "./managedService";
 
@@ -17,13 +11,8 @@ export type LanguagePreference = InterfaceLanguage | "system";
 const storageKey = "daythread.interfaceLanguage";
 const catalogs: Record<string, Record<string, string>> = {
   en: Object.fromEntries(Object.entries(interfaceLabels).map(([code, label]) => [`status.${code}`, label])),
-  da: danish,
-  de: german,
-  es: spanish,
-  fr: french,
-  nb: norwegian,
-  sv: swedish,
 };
+const loadCatalog = import.meta.glob<Record<string, string>>(["./locales/*.json", "!./locales/en.json"], { import: "default" });
 const listeners = new Set<() => void>();
 let unsavedPreference: LanguagePreference | undefined;
 let watchingDeviceLanguage = false;
@@ -49,9 +38,14 @@ export function languagePreference(): LanguagePreference {
   return "system";
 }
 
-export function interfaceLanguage(): InterfaceLanguage {
+function requestedLanguage(): InterfaceLanguage {
   const preference = languagePreference();
   return preference === "system" ? deviceLanguage() : preference;
+}
+
+export function interfaceLanguage(): InterfaceLanguage {
+  const language = requestedLanguage();
+  return catalogs[language] ? language : "en";
 }
 
 export function displayLocale(): string {
@@ -59,7 +53,14 @@ export function displayLocale(): string {
   return language === "en" ? "en-US" : language;
 }
 
-export function initializeLanguage(): void {
+export async function initializeLanguage(): Promise<void> {
+  const language = requestedLanguage();
+  if (!catalogs[language]) {
+    try {
+      catalogs[language] = await loadCatalog[`./locales/${language}.json`]();
+    } catch { /* Offline devices can still render the English source copy. */ }
+    if (language !== requestedLanguage()) return;
+  }
   if (typeof document !== "undefined") {
     document.documentElement.lang = interfaceLanguage();
     document.querySelector('meta[name="description"]')?.setAttribute("content",
@@ -67,22 +68,21 @@ export function initializeLanguage(): void {
   }
   if (typeof window !== "undefined" && !watchingDeviceLanguage) {
     window.addEventListener("languagechange", () => {
-      initializeLanguage();
-      listeners.forEach((listener) => listener());
+      void initializeLanguage();
     });
     watchingDeviceLanguage = true;
   }
+  listeners.forEach((listener) => listener());
 }
 
-export function setLanguagePreference(value: LanguagePreference): void {
+export async function setLanguagePreference(value: LanguagePreference): Promise<void> {
   if (value !== "system" && !(interfaceLanguages as readonly string[]).includes(value)) return;
   unsavedPreference = value;
   try {
     if (value === "system") localStorage.removeItem(storageKey);
     else localStorage.setItem(storageKey, value);
   } catch { /* The choice remains usable for this render. */ }
-  initializeLanguage();
-  listeners.forEach((listener) => listener());
+  await initializeLanguage();
 }
 
 export function useInterfaceLanguage(): InterfaceLanguage {

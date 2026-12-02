@@ -10,8 +10,9 @@ from uuid import uuid4
 
 from .domain import EvidenceChanged, stamp, utc_now
 from .inference import InferenceError, validate_citations
+from .overview_sources import overview_dependencies, overview_source_triggers
 from .recaps import digest
-from .summary_filter import NO_CONTENT, filter_summary_sources
+from .summary_filter import NO_CONTENT, clean_summary_text
 
 if TYPE_CHECKING:
     from .service import Memory
@@ -25,21 +26,7 @@ CREATE TABLE IF NOT EXISTS day_overviews (
 CREATE TRIGGER IF NOT EXISTS day_overview_output_delete AFTER DELETE ON day_overviews BEGIN
  DELETE FROM output_evidence WHERE id=json_extract(OLD.content,'$.output_id');
 END;
-CREATE TRIGGER IF NOT EXISTS day_overview_source_delete AFTER DELETE ON audio BEGIN
- DELETE FROM day_overviews WHERE EXISTS (
-  SELECT 1 FROM json_each(day_overviews.sources) WHERE json_extract(value,'$.id')=OLD.id
- );
-END;
-CREATE TRIGGER IF NOT EXISTS day_overview_source_change
-AFTER UPDATE OF text,state,source_version,transcript_version ON audio
-WHEN OLD.text IS NOT NEW.text OR OLD.state IS NOT NEW.state
- OR OLD.source_version IS NOT NEW.source_version
- OR OLD.transcript_version IS NOT NEW.transcript_version BEGIN
- DELETE FROM day_overviews WHERE EXISTS (
-  SELECT 1 FROM json_each(day_overviews.sources) WHERE json_extract(value,'$.id')=OLD.id
- );
-END;
-"""
+""" + overview_source_triggers("day_overviews", "day_overview")
 
 _CITATION = re.compile(r"\[\s*[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
                        r"(?:\s*,\s*[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})*\s*\]",
@@ -145,26 +132,60 @@ class DayOverview:
     def __init__(self, memory: Memory):
         self.memory = memory
 
+    def fingerprint(self, day, day_key):
+        return digest({"day": day.isoformat(), "evidence": day_key, "overview": VERSION,
+                       "recap_language": self.memory.settings.recap_language})
+
     def snapshot(self, day: date, now, db=None):
         recaps = self.memory.recaps
         groups = recaps.for_day(recaps.groups(now, db), day)
-        key = digest({"day": day.isoformat(), "evidence": recaps.day_key(groups, day=day, db=db),
-                      "overview": VERSION, "recap_language": self.memory.settings.recap_language})
-        return groups, key
+        return groups, self.fingerprint(day, recaps.day_key(groups, day=day, db=db))
+
+    def source_texts(self, groups, db) -> dict[str, str]:
+        # Eligibility needs only the canonical speech of each ready recording.
+        # Avoid constructing playback, speaker, location and tag projections on each poll.
+        ready = [group for group in groups if group.ready]
+        parts = {r["id"] for group in ready for r in group.sources if r["state"] == "done"
+                 and r["text"]}
+        texts = {}
+        if db.execute("SELECT 1 FROM recording_transcription_selections "
+                      "WHERE result_version IS NOT NULL LIMIT 1").fetchone():
+            for group in ready:
+                variants = self.memory.recaps.selected_recording_variants(group, db)
+                for key, selected in variants.items():
+                    parts.difference_update(selected["source_ids"])
+                    texts[key] = selected["variant"]["text"]
+        if parts:
+            texts.update((row["id"], row["text"]) for row in db.execute(
+                "SELECT id,text FROM audio WHERE id IN (SELECT value FROM json_each(?))",
+                (json.dumps(list(parts)),),
+            ))
+        return texts
 
     def cached(self, day: date) -> dict:
         memory, now = self.memory, utc_now()
-        groups, key = self.snapshot(day, now)
-        recap = memory.cached_recap(day)
-        sources = [source for group in groups if group.ready
-                   for source in memory.recaps.sources(group)]
-        useful, _ = filter_summary_sources(sources)
-        can_generate = bool(useful) and memory.settings.llm_enabled
-        if recap.get("no_recap_content") and not recap.get("stale"):
-            can_generate = False
+        with memory.recaps.read_view(now) as view:
+            groups = memory.recaps.for_day(view.groups, day)
+            saved_overview = view.db.execute(
+                "SELECT 1 FROM day_overviews WHERE day=?", (day.isoformat(),)
+            ).fetchone()
+            empty_diary = view.db.execute(
+                "SELECT fingerprint FROM diary WHERE day=? "
+                "AND json_extract(content,'$.no_recap_content')=1", (day.isoformat(),)
+            ).fetchone()
+            day_key = (memory.recaps.day_key(groups, day, view.db)
+                       if saved_overview or empty_diary else None)
+            texts = self.source_texts(groups, view.db)
+        already_empty = empty_diary is not None and empty_diary["fingerprint"] == day_key
+        can_generate = memory.settings.llm_enabled and not already_empty and any(
+            clean_summary_text(text or "")[0].strip() for text in texts.values()
+        )
         result = {"day": day.isoformat(), "summary": None, "generated_at": None,
                   "stale": False, "can_generate": can_generate, "topics": [],
                   "reading_minutes": 0, "output_id": None}
+        if not saved_overview:
+            return result
+        key = self.fingerprint(day, day_key)
         with memory.store.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT * FROM day_overviews WHERE day=?",
@@ -174,15 +195,19 @@ class DayOverview:
             content = json.loads(row["content"])
             dependencies = json.loads(row["sources"])
             try:
-                memory.store.verify_sources(db, dependencies)
+                memory.store.verify_sources(db, dependencies, references_only=True)
             except EvidenceChanged:
                 return result
-            if content["timezone"] != memory.settings.timezone:
-                return result
-            # Only newly eligible recordings offer another generation. Preferences,
-            # model upgrades and pending chunks do not create anything new to recap.
+            timezone_changed = content["timezone"] != memory.settings.timezone
             previous = {source["id"] for source in dependencies}
-            can_generate = can_generate and any(source["id"] not in previous for source in useful)
+            if timezone_changed and not previous <= texts.keys():
+                return result
+            # Newly eligible recordings or changed day boundaries offer a refresh.
+            # Model upgrades and pending chunks alone do not create new recap content.
+            can_generate = can_generate and (
+                timezone_changed or any(clean_summary_text(texts[key] or "")[0].strip()
+                                        for key in texts.keys() - previous)
+            )
             summary = without_topic_index(content["summary"], content["topics"])
             output_id = content.get("output_id")
             registered = db.execute(
@@ -192,8 +217,12 @@ class DayOverview:
             if not registered or registered["text"] != summary:
                 if output_id:
                     db.execute("DELETE FROM output_evidence WHERE id=?", (output_id,))
-                originals = [dict(db.execute("SELECT * FROM audio WHERE id=?", (source["id"],))
-                                  .fetchone()) for source in dependencies]
+                originals = [
+                    source | {"text": memory.store.recording_reference_text(db, source)}
+                    if source.get("reference_type") == "recording_transcription" else
+                    dict(db.execute("SELECT * FROM audio WHERE id=?", (source["id"],)).fetchone())
+                    for source in dependencies
+                ]
                 content.update(summary=summary, output_id=str(uuid4()),
                                reading_minutes=max(1, math.ceil(len(reading_text(summary).split())
                                                                 / 180)))
@@ -307,9 +336,7 @@ class DayOverview:
                            "timezone": memory.settings.timezone, "generated_at": stamp(utc_now()),
                            "reading_minutes": max(1, math.ceil(words / 180)),
                            "accuracy_review": accuracy}
-                dependencies = [{name: source[name] for name in (
-                    "id", "source_version", "transcript_version") if name in source}
-                                for source in sources]
+                dependencies = overview_dependencies(sources)
                 with memory.store.connect() as db:
                     db.execute("BEGIN IMMEDIATE")
                     memory.recaps.guard(day, now, groups)(db)

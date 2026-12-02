@@ -28,7 +28,8 @@ def anyio_backend():
 
 
 @pytest.fixture
-def config(tmp_path):
+def config(tmp_path, monkeypatch):
+    monkeypatch.setattr("omi_local.archive_store.utc_now", lambda: AT + timedelta(days=1))
     return Settings(
         data_dir=tmp_path,
         timezone="UTC",

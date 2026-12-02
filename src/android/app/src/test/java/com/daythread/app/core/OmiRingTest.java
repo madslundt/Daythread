@@ -106,7 +106,7 @@ public class OmiRingTest {
         byte[] changed = records.get(0).raw().clone(); changed[10] ^= 1;
         assertThrows(OmiRingProtocol.Invalid.class, () -> outbox.copyRingRecords(destination, "pendant", 99,
             List.of(OmiRingProtocol.Record.parse(10, changed, Instant.now())), 21));
-        Outbox.atomic(item.file(), new byte[]{1, 2});
+        Files.write(item.file().toPath(), new byte[]{1, 2});
         assertThrows(OmiRingProtocol.Invalid.class, () -> outbox.copyRingRecords(destination, "pendant", 99, records, 21));
         assertEquals(11, outbox.ringCursor(destination, "pendant", 99));
     }

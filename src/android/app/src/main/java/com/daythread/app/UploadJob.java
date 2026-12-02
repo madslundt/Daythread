@@ -6,13 +6,15 @@ import android.net.*;
 import android.os.SystemClock;
 import com.daythread.app.core.Outbox;
 import com.daythread.app.core.RetryBackoff;
+import com.daythread.app.core.UploadRetries;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class UploadJob extends JobService {
     private final AtomicBoolean cancelled = new AtomicBoolean();
     private static final AtomicBoolean running = new AtomicBoolean();
     private static final AtomicBoolean requested = new AtomicBoolean();
-    private static final RetryBackoff retries = new RetryBackoff(30000, 15 * 60 * 1000);
+    private static final UploadRetries uploads = new UploadRetries();
+    private static final RetryBackoff queueRetry = new RetryBackoff(30000, 15 * 60 * 1000);
     static void schedule(Context context) {
         try { if (!AppState.outbox(context).hasPending() && !ActionResults.pending(context)) return; }
         catch (java.io.IOException e) { AppState.error(context, e.getMessage()); return; }
@@ -35,8 +37,8 @@ public final class UploadJob extends JobService {
         pump(context, false);
     }
     static void pump(Context context, boolean force) {
-        if (force) retries.reset();
-        if (!allowed(context) || !retries.ready(SystemClock.elapsedRealtime())) return;
+        if (force) { queueRetry.reset(); uploads.reset(); }
+        if (!allowed(context) || !queueRetry.ready(SystemClock.elapsedRealtime())) return;
         requested.set(true);
         if (!running.compareAndSet(false, true)) return;
         Context application = context.getApplicationContext();
@@ -45,20 +47,25 @@ public final class UploadJob extends JobService {
     private static boolean drain(Context context, AtomicBoolean cancelled) {
         try {
             Outbox outbox = AppState.outbox(context);
-            java.util.HashSet<String> deferredJobs = new java.util.HashSet<>();
+            boolean pendingUploads;
             java.io.IOException deferred = null;
             long nextResultPollAt = SystemClock.elapsedRealtime() + 10000;
             do {
                 requested.set(false);
+                pendingUploads = false;
+                // Keep one eligibility cutoff per ordered plan. A long transfer to another
+                // archive must not release a job after we skipped its audio dependency.
+                long planTime = SystemClock.elapsedRealtime();
                 for (Outbox.Item item : outbox.uploadPlan()) {
-                    if (deferredJobs.contains(item.id())) continue;
                     if (cancelled.get() || !allowed(context)) return false;
+                    if (!uploads.ready(item, planTime)) { pendingUploads = true; continue; }
                     ActionResults.track(context, item);
-                    try { Backend.upload(outbox, item); }
-                    catch (java.io.IOException error) {
-                        // A disabled AI action must not strand later recordings behind it.
-                        if (!item.kind().equals("generation")) throw error;
-                        deferredJobs.add(item.id());
+                    try {
+                        Backend.upload(outbox, item);
+                        uploads.uploaded(item);
+                    } catch (java.io.IOException error) {
+                        uploads.failed(item, SystemClock.elapsedRealtime());
+                        pendingUploads = true;
                         deferred = error;
                     }
                     // New work may be a pendant click. Refresh between transfers instead
@@ -70,10 +77,15 @@ public final class UploadJob extends JobService {
                     }
                 }
             } while (requested.get() && !cancelled.get());
-            if (deferred != null) { ActionResults.poll(context); throw deferred; }
             ActionResults.poll(context);
-            retries.reset(); AppState.error(context, ""); return !ActionResults.pending(context);
-        } catch (Exception e) { retries.fail(SystemClock.elapsedRealtime()); AppState.error(context, e.getMessage()); return false; }
+            queueRetry.reset();
+            if (pendingUploads) {
+                if (deferred != null) AppState.error(context, deferred.getMessage());
+                return false;
+            }
+            AppState.error(context, "");
+            return !ActionResults.pending(context);
+        } catch (Exception e) { queueRetry.fail(SystemClock.elapsedRealtime()); AppState.error(context, e.getMessage()); return false; }
         finally {
             running.set(false);
             // A chunk can arrive between the last snapshot and releasing the worker slot.

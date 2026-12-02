@@ -89,6 +89,25 @@ from .voice_api import voice_routes
 from .weekly_api import weekly_routes
 
 
+def accepts_gzip(header: str) -> bool:
+    weights = {}
+    for entry in header.lower().split(","):
+        coding, _, parameter = entry.strip().partition(";")
+        if not parameter:
+            weights[coding.strip()] = 1.0
+            continue
+        name, _, value = parameter.partition("=")
+        if name.strip() == "q":
+            try:
+                quality = float(value)
+            except ValueError:
+                continue
+            if 0 <= quality <= 1:
+                weights[coding.strip()] = quality
+    quality = weights.get("gzip", weights.get("*", 0))
+    return quality > 0 and quality >= weights.get("identity", 0)
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     config = settings or Settings()
     configuration = Configuration(config)
@@ -413,7 +432,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 })
             if "timezone" in changes:
                 profile.memory.store.save_decision_timezone(config.timezone)
-                profile.memory.store.invalidate_diaries()
+                profile.memory.recaps.invalidate_shifted_diaries()
             if {"audio_retention_days", "transcript_retention_days"} & changes.keys():
                 profile.memory.store.apply_retention(
                     config.audio_retention_days, config.transcript_retention_days
@@ -1093,7 +1112,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(weekly_routes(lambda: runtime().weekly))
 
     @app.get("/{path:path}", include_in_schema=False)
-    def web(path: str) -> FileResponse:
+    def web(path: str, request: Request) -> FileResponse:
         if path == "v1" or path.startswith("v1/"):
             raise HTTPException(404, "API route not found")
         root = (config.web_dir or Path(__file__).parent / "web").resolve()
@@ -1101,6 +1120,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not candidate.is_relative_to(root):
             raise HTTPException(404, "File not found")
         if candidate.is_file():
+            if candidate.suffix in {".js", ".css"}:
+                compressed = candidate.with_suffix(candidate.suffix + ".gz").resolve()
+                if compressed.is_relative_to(root) and compressed.is_file():
+                    headers = {"Vary": "Accept-Encoding"}
+                    if accepts_gzip(request.headers.get("accept-encoding", "")):
+                        headers["Content-Encoding"] = "gzip"
+                        media = "text/javascript" if candidate.suffix == ".js" else "text/css"
+                        return FileResponse(compressed, media_type=media, headers=headers)
+                    return FileResponse(candidate, headers=headers)
             return FileResponse(candidate)
         index = root / "index.html"
         if not index.is_file() or (Path(path).suffix and path):

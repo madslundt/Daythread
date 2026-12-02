@@ -34,6 +34,7 @@ struct CompletionResultView: View {
     @State private var error: String?
     @State private var loading = true
     @State private var playing = false
+    @State private var rewindPlayback: Task<Void, Never>?
     @State private var recapFocus: RecapTopicFocus?
     @State private var contentLanguage: String?
     private var result: JSONValue { job["result"] }
@@ -75,7 +76,7 @@ struct CompletionResultView: View {
         .task(id: model.archiveIdentity + event.id.uuidString + String(describing: scenePhase)) {
             if scenePhase == .active { await load() }
         }
-        .onDisappear { if playing { model.stopPlayback() } }
+        .onDisappear { rewindPlayback?.cancel(); if playing { model.stopPlayback() } }
     }
 
     private var savedResult: some View {
@@ -144,7 +145,7 @@ struct CompletionResultView: View {
                             Text(L10n.text("Last \(parameters["minutes"].integer) minutes · ending \(parameters["end"].text)")).font(.caption).foregroundStyle(.secondary)
                             Button(playing ? L10n.text("Stop audio") : L10n.text("Play saved window"), systemImage: playing ? "stop.circle" : "play.circle") {
                                 if playing { model.stopPlayback(); playing = false }
-                                else { Task { await playRewind() } }
+                                else { rewindPlayback?.cancel(); rewindPlayback = Task { await playRewind() } }
                             }
                             CompletenessView(value: result["completeness"])
                         }

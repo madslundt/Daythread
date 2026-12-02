@@ -160,7 +160,7 @@ def test_normal_headings_do_not_read_saved_history_for_recovery():
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("corrupt_translation", [False, True])
-async def test_recovery_runs_before_normalization_and_rejects_new_envelope_headings(
+async def test_recovery_keeps_valid_prose_when_normalization_returns_an_envelope_heading(
     monkeypatch, corrupt_translation,
 ):
     from datetime import UTC, datetime
@@ -174,7 +174,8 @@ async def test_recovery_runs_before_normalization_and_rejects_new_envelope_headi
     sources = current["sources"]
     seen = []
 
-    async def normalize(inference, summary, selected):
+    async def normalize(inference, summary, selected, *, keep_input_on_rejection):
+        assert keep_input_on_rejection
         seen.append(summary)
         assert summary == clean["summary"] and selected is sources
         return (malformed_heading() if corrupt_translation else summary), {"model_calls": 0}
@@ -190,15 +191,13 @@ async def test_recovery_runs_before_normalization_and_rejects_new_envelope_headi
         evidence_metadata=lambda selected, text, mode, start, end, completeness, trace, counts,
         kind: {"pipeline": trace, "completeness": completeness},
     )
-    if corrupt_translation:
-        with pytest.raises(InferenceError):
-            await organize_recap(memory, current, now.date(), now)
-        assert seen == [clean["summary"]]
-        return
     result = await organize_recap(memory, current, now.date(), now)
+    assert seen == [clean["summary"]]
     assert result["summary"] == clean["summary"] and result["sources"] is sources
     assert result["generated_at"] == clean["generated_at"]
     assert result["output_id"] not in ("bad", "clean")
     assert result["topic_organization"]["recovered_from_output_id"] == "clean"
+    if corrupt_translation:
+        assert result["topic_organization"]["source_languages"]["status"] == "kept_input"
     assert result["evidence"]["pipeline"]["original_writer"]
     assert "bad_translation" not in result["evidence"]["pipeline"]

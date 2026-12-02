@@ -12,8 +12,8 @@ const catalogs = import.meta.glob<Record<string, string>>("./locales/*.json", { 
 
 afterEach(() => setLanguagePreference("en"));
 
-it.each(interfaceLanguages)("loads the complete %s catalog across every page", (language) => {
-  setLanguagePreference(language);
+it.each(interfaceLanguages)("loads the complete %s catalog across every page", async (language) => {
+  await setLanguagePreference(language);
   const catalog = catalogs[`./locales/${language}.json`];
   expect(catalog).toBeDefined();
   expect(Object.keys(catalog).sort()).toEqual(Object.keys(catalogs["./locales/en.json"]).sort());
@@ -32,8 +32,8 @@ it.each(interfaceLanguages)("loads the complete %s catalog across every page", (
 });
 
 it.each(interfaceLanguages.filter((language) => language !== "en"))(
-  "preserves user data in %s interpolated and stored messages", (language) => {
-    setLanguagePreference(language);
+  "preserves user data in %s interpolated and stored messages", async (language) => {
+    await setLanguagePreference(language);
     const name = "Today {value1} 東京";
     expect(t("Remove {value0}", { value0: name })).toContain(name);
     expect(t(`Remove ${name}`)).toContain(name);
@@ -43,13 +43,13 @@ it.each(interfaceLanguages.filter((language) => language !== "en"))(
   },
 );
 
-it("localizes default loading copy", () => {
-  setLanguagePreference("da");
+it("localizes default loading copy", async () => {
+  await setLanguagePreference("da");
   expect(renderToStaticMarkup(<Loading />)).toContain("Indlæser");
 });
 
-it("localizes setting descriptions supplied by the server", () => {
-  setLanguagePreference("da");
+it("localizes setting descriptions supplied by the server", async () => {
+  await setLanguagePreference("da");
   const html = renderToStaticMarkup(<ModelRoutes field={{ key: "stt_routes", label: "STT routes",
     description: "Override model, endpoint or token per language code (da, en), detector name (danish), or auto. Blank model/endpoint inherits the defaults. Automatic routing needs a multilingual default model that returns language metadata.",
     group: "Transcription", kind: "routes", nullable: false, restart_required: false }} rows={[]}
@@ -61,8 +61,8 @@ it("localizes setting descriptions supplied by the server", () => {
     nullable: false, restart_required: false }], "transskription")).toHaveLength(1);
 });
 
-it("finds settings by translated words regardless of capitalization", () => {
-  setLanguagePreference("de");
+it("finds settings by translated words regardless of capitalization", async () => {
+  await setLanguagePreference("de");
   expect(matchesSettings("appearance", "Darstellung")).toBe(true);
   expect(matchesSettings("appearance", "DARSTELLUNG")).toBe(true);
   expect(matchesSettings("storage", "Speicher")).toBe(true);
@@ -70,20 +70,20 @@ it("finds settings by translated words regardless of capitalization", () => {
   expect(matchesSettings("storage", "appearance")).toBe(false);
 });
 
-it("localizes protocol display labels while keeping values and user text intact", () => {
-  setLanguagePreference("da");
+it("localizes protocol display labels while keeping values and user text intact", async () => {
+  await setLanguagePreference("da");
   const state = "pending";
   expect(statusLabel(state)).toBe("Afventer");
   expect(state).toBe("pending");
   expect(source("Today")).toBe("Today");
   expect(t("Remove {value0}", { value0: "Today" })).toContain("Today");
   expect(t("Unknown provider diagnostic")).toBe("Unknown provider diagnostic");
-  setLanguagePreference("en");
+  await setLanguagePreference("en");
   expect(statusLabel(state)).toBe("Pending");
 });
 
-it("localizes stored message templates without changing interpolated data", () => {
-  setLanguagePreference("da");
+it("localizes stored message templates without changing interpolated data", async () => {
+  await setLanguagePreference("da");
   expect(t("Remove Today")).toBe("Fjern Today");
   const translated = t("Home-core HTTP 400: Today");
   expect(translated).toContain("400");

@@ -78,13 +78,13 @@ def test_catalog_shows_local_presets_and_persisted_day_selection(memory):
         assert client.get("/v1/summary-templates?day=invalid").status_code == 422
 
 
-def test_legacy_diary_keeps_its_original_fingerprint_and_implicit_general_style(memory):
+def test_legacy_diary_keeps_its_prose_fingerprint_and_implicit_general_style(memory):
     groups = memory.recaps.for_day(memory.recaps.groups(NOW), DAY)
     old_key = digest({
         "conversations": [memory.recaps.group_key(group) for group in groups if group.ready],
         "prompt": DAY_PROMPT_VERSION,
     })
-    assert memory.recaps.day_key(groups, day=DAY) == old_key
+    assert memory.recaps.day_key(groups, day=DAY, include_organization=False) == old_key
     sources = [source for group in groups for source in memory.recaps.sources(group)]
     legacy = memory.window_data(*memory.day_window(DAY)) | {
         "day": DAY.isoformat(), "summary": "## Launch\nThe saved legacy recap.",
@@ -97,19 +97,22 @@ def test_legacy_diary_keeps_its_original_fingerprint_and_implicit_general_style(
     assert selected(memory, DAY) == SummaryTemplate()
     with memory.store.connect() as db:
         assert selected(memory, DAY, db) == SummaryTemplate()
-        assert memory.recaps.day_key(groups, day=DAY, db=db) == old_key
+        assert memory.recaps.day_key(groups, day=DAY, db=db, include_organization=False) == old_key
     cached = memory.recaps.cached(DAY, NOW)
-    assert not cached["stale"] and cached["summary"] == legacy["summary"]
-    generated = asyncio.run(memory.recaps.generate(DAY, NOW))
-    assert generated["summary"] == legacy["summary"] and not generated["stale"]
+    assert cached["stale"] and cached["summary"] == legacy["summary"]
+    assert memory.recaps.can_reuse_prose(DAY, NOW)
     assert memory.inference.calls == []
     assert len(memory.store.diary_versions(DAY.isoformat())) == 1
+    refreshed = asyncio.run(memory.recaps.generate(DAY, NOW))
+    assert refreshed["summary"] == legacy["summary"] and not refreshed["stale"]
+    assert memory.inference.calls == []
+    assert refreshed["topic_organization"]["model_calls"] == 0
     assert selected(memory, DAY + timedelta(days=1)) == SummaryTemplate(
         template="interview", instructions="Keep answers concise.",
     )
     with use_template(SummaryTemplate(template="interview")):
         assert selected(memory, DAY).template == "interview"
-        assert memory.recaps.day_key(groups, day=DAY) != old_key
+        assert memory.recaps.day_key(groups, day=DAY, include_organization=False) != old_key
 
 
 @pytest.mark.parametrize("choice", [

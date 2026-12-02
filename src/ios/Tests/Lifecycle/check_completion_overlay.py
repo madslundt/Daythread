@@ -5,6 +5,7 @@ Requires Xcode, xcodegen and a booted simulator. --baseline removes phase
 forwarding to reproduce the permanently loading result on the original path.
 The generated fixture has no network, credentials, audio, or physical-device use.
 """
+
 import argparse
 import json
 import subprocess
@@ -24,14 +25,19 @@ def run(*args, **kwargs):
 def fixture(baseline):
     source = (APP / "CompletionNotifications.swift").read_text()
     start = source.index("struct CompletionSceneOverlay: UIViewRepresentable")
-    overlay = source[start:source.index("/// BLE can wake", start)]
+    overlay = source[start : source.index("/// BLE can wake", start)]
     if baseline:
         overlay = overlay.replace(".environment(\\.scenePhase, activity.phase)", "")
     result = (APP / "CompletionResultView.swift").read_text()
     start = result.index("        .task(id: model.archiveIdentity + event.id.uuidString")
-    task = result[start:result.index("\n        .onDisappear", start)]
-    task = task.replace("            if scenePhase", "            Report.phases.append(String(describing: scenePhase))\n            Report.identities.insert(identity.uuidString)\n            if scenePhase")
-    return r'''
+    task = result[start : result.index("\n        .onDisappear", start)]
+    task = task.replace(
+        "            if scenePhase",
+        "            Report.phases.append(String(describing: scenePhase))\n"
+        "            Report.identities.insert(identity.uuidString)\n"
+        "            if scenePhase",
+    )
+    return r"""
 import SwiftUI
 import UIKit
 @Observable final class AppModel { var archiveIdentity = "test-archive" }
@@ -53,10 +59,14 @@ struct CompletionBanner: View { var body: some View { Text("Banner") } }
     static var appearances = 0
     static var requests = 0
     static func save() {
-        let value: [String:Any] = ["phases":phases, "locales":Array(locales), "identities":Array(identities), "appearances":appearances,
-                                   "requests":requests, "application_active":UIApplication.shared.applicationState == .active]
+        let value: [String:Any] = [
+            "phases": phases, "locales": Array(locales), "identities": Array(identities),
+            "appearances": appearances, "requests": requests,
+            "application_active": UIApplication.shared.applicationState == .active
+        ]
         let data = try! JSONSerialization.data(withJSONObject:value, options:[.sortedKeys])
-        let file = FileManager.default.urls(for:.documentDirectory,in:.userDomainMask)[0].appendingPathComponent("report.json")
+        let file = FileManager.default.urls(for:.documentDirectory,in:.userDomainMask)[0]
+            .appendingPathComponent("report.json")
         try! data.write(to:file)
     }
 }
@@ -90,7 +100,9 @@ struct MainView: View {
             .onAppear {
                 DispatchQueue.main.asyncAfter(deadline:.now()+1) { overridePhase = .inactive }
                 DispatchQueue.main.asyncAfter(deadline:.now()+2) { overridePhase = .active }
-                DispatchQueue.main.asyncAfter(deadline:.now()+2.5) { interfaceLocale = Locale(identifier:"en") }
+                DispatchQueue.main.asyncAfter(deadline:.now()+2.5) {
+                    interfaceLocale = Locale(identifier:"en")
+                }
                 DispatchQueue.main.asyncAfter(deadline:.now()+3) { overridePhase = .background }
                 DispatchQueue.main.asyncAfter(deadline:.now()+4) { overridePhase = .active }
                 DispatchQueue.main.asyncAfter(deadline:.now()+5) { Report.save() }
@@ -98,16 +110,29 @@ struct MainView: View {
     }
 }
 @main struct TestApp: App { var body: some Scene { WindowGroup { MainView() } } }
-'''.replace("__TASK__", task).replace("__OVERLAY__", overlay)
+""".replace("__TASK__", task).replace("__OVERLAY__", overlay)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--simulator", help="Booted Simulator UUID (defaults to first booted iPhone)")
-    parser.add_argument("--baseline", action="store_true", help="Remove forwarding; expected assertion failure")
+    parser.add_argument(
+        "--simulator", help="Booted Simulator UUID (defaults to first booted iPhone)"
+    )
+    parser.add_argument(
+        "--baseline", action="store_true", help="Remove forwarding; expected assertion failure"
+    )
     args = parser.parse_args()
-    devices = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "booted", "--json"], text=True))
-    candidates = [item["udid"] for group in devices["devices"].values() for item in group if item["state"] == "Booted"]
+    devices = json.loads(
+        subprocess.check_output(
+            ["xcrun", "simctl", "list", "devices", "booted", "--json"], text=True
+        )
+    )
+    candidates = [
+        item["udid"]
+        for group in devices["devices"].values()
+        for item in group
+        if item["state"] == "Booted"
+    ]
     simulator = args.simulator or (candidates[0] if candidates else None)
     if not simulator:
         parser.error("Boot an iOS Simulator first; this test never uses a physical device.")
@@ -116,7 +141,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="daythread-completion-overlay-") as directory:
         directory = Path(directory)
         (directory / "App.swift").write_text(fixture(args.baseline))
-        (directory / "project.yml").write_text('''name: CompletionLifecycle
+        (directory / "project.yml").write_text("""name: CompletionLifecycle
 options:
   deploymentTarget:
     iOS: "17.0"
@@ -133,31 +158,76 @@ targets:
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         CODE_SIGNING_ALLOWED: NO
         SWIFT_VERSION: "5.0"
-''')
+""")
         log = Path("/tmp/daythread-completion-overlay-build.log")
         with log.open("w") as output:
-            run("xcodegen", "generate", "--spec", str(directory / "project.yml"), stdout=output, stderr=subprocess.STDOUT)
-            run("xcodebuild", "-project", str(directory / "CompletionLifecycle.xcodeproj"), "-scheme", "CompletionLifecycle",
-                "-sdk", "iphonesimulator", "-destination", "id=" + simulator, "-derivedDataPath", str(directory / "build"),
-                "build", stdout=output, stderr=subprocess.STDOUT)
-        subprocess.run(["xcrun", "simctl", "terminate", simulator, BUNDLE], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        run("xcrun", "simctl", "install", simulator, str(directory / "build/Build/Products/Debug-iphonesimulator/CompletionLifecycle.app"))
-        container = Path(subprocess.check_output(["xcrun", "simctl", "get_app_container", simulator, BUNDLE, "data"], text=True).strip())
+            run(
+                "xcodegen",
+                "generate",
+                "--spec",
+                str(directory / "project.yml"),
+                stdout=output,
+                stderr=subprocess.STDOUT,
+            )
+            run(
+                "xcodebuild",
+                "-project",
+                str(directory / "CompletionLifecycle.xcodeproj"),
+                "-scheme",
+                "CompletionLifecycle",
+                "-sdk",
+                "iphonesimulator",
+                "-destination",
+                "id=" + simulator,
+                "-derivedDataPath",
+                str(directory / "build"),
+                "build",
+                stdout=output,
+                stderr=subprocess.STDOUT,
+            )
+        subprocess.run(
+            ["xcrun", "simctl", "terminate", simulator, BUNDLE],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        run(
+            "xcrun",
+            "simctl",
+            "install",
+            simulator,
+            str(directory / "build/Build/Products/Debug-iphonesimulator/CompletionLifecycle.app"),
+        )
+        container = Path(
+            subprocess.check_output(
+                ["xcrun", "simctl", "get_app_container", simulator, BUNDLE, "data"], text=True
+            ).strip()
+        )
         report = container / "Documents/report.json"
         report.unlink(missing_ok=True)
         run("xcrun", "simctl", "launch", simulator, BUNDLE, stdout=subprocess.DEVNULL)
         for _ in range(100):
             if report.exists():
                 break
-            time.sleep(.1)
+            time.sleep(0.1)
         value = json.loads(report.read_text())
         print(json.dumps(value, sort_keys=True))
         assert value["application_active"], "Test must run in the foreground"
-        assert value["requests"] >= 3, "Opening saved result is stuck: initial/return-to-active job fetch did not run"
-        assert {"active", "inactive", "background"}.issubset(value["phases"]), "Hosted sheet did not receive scene phase transitions"
-        assert {"da", "en"}.issubset(value["locales"]), "Hosted sheet lost configured interface locale or language updates"
-        assert value["appearances"] == 1 and len(value["identities"]) == 1, "Phase updates reset the presented result sheet"
-        print("PASS: initial fetch, inactive/background pause, active reload, configured locale, and stable presented sheet")
+        assert value["requests"] >= 3, (
+            "Opening saved result is stuck: initial/return-to-active job fetch did not run"
+        )
+        assert {"active", "inactive", "background"}.issubset(value["phases"]), (
+            "Hosted sheet did not receive scene phase transitions"
+        )
+        assert {"da", "en"}.issubset(value["locales"]), (
+            "Hosted sheet lost configured interface locale or language updates"
+        )
+        assert value["appearances"] == 1 and len(value["identities"]) == 1, (
+            "Phase updates reset the presented result sheet"
+        )
+        print(
+            "PASS: initial fetch, inactive/background pause, active reload, "
+            "configured locale, and stable presented sheet"
+        )
 
 
 if __name__ == "__main__":

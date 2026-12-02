@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 from .day_overview import _LINK, MAX_WORDS, linked_overview, reading_text, topic_details
 from .domain import EvidenceChanged, stamp, utc_now
 from .inference import InferenceError, validate_citations
+from .overview_sources import overview_dependencies, overview_source_triggers
 from .recaps import digest
 from .summary_filter import NO_CONTENT, filter_summary_sources
 from .weekly_models import week_bounds
@@ -29,21 +30,7 @@ CREATE TABLE IF NOT EXISTS week_overviews (
 CREATE TRIGGER IF NOT EXISTS week_overview_output_delete AFTER DELETE ON week_overviews BEGIN
  DELETE FROM output_evidence WHERE id=json_extract(OLD.content,'$.output_id');
 END;
-CREATE TRIGGER IF NOT EXISTS week_overview_source_delete AFTER DELETE ON audio BEGIN
- DELETE FROM week_overviews WHERE EXISTS (
-  SELECT 1 FROM json_each(week_overviews.sources) WHERE json_extract(value,'$.id')=OLD.id
- );
-END;
-CREATE TRIGGER IF NOT EXISTS week_overview_source_change
-AFTER UPDATE OF text,state,source_version,transcript_version ON audio
-WHEN OLD.text IS NOT NEW.text OR OLD.state IS NOT NEW.state
- OR OLD.source_version IS NOT NEW.source_version
- OR OLD.transcript_version IS NOT NEW.transcript_version BEGIN
- DELETE FROM week_overviews WHERE EXISTS (
-  SELECT 1 FROM json_each(week_overviews.sources) WHERE json_extract(value,'$.id')=OLD.id
- );
-END;
-"""
+""" + overview_source_triggers("week_overviews", "week_overview")
 
 
 def linked_weekly_overview(text: str, topics: list[dict]) -> str:
@@ -122,7 +109,7 @@ class WeekOverview:
                 return result
             content, dependencies = json.loads(row["content"]), json.loads(row["sources"])
             try:
-                self.memory.store.verify_sources(db, dependencies)
+                self.memory.store.verify_sources(db, dependencies, references_only=True)
             except EvidenceChanged:
                 return result
             if content["timezone"] != snapshot["timezone"]:
@@ -246,8 +233,7 @@ class WeekOverview:
                                language=snapshot["policy"]["recap_language"],
                                reading_minutes=max(1, math.ceil(words / 180)),
                                accuracy_review=accuracy)
-                dependencies = [{key: source[key] for key in (
-                    "id", "source_version", "transcript_version")} for source in sources]
+                dependencies = overview_dependencies(sources)
                 with memory.store.connect() as db:
                     db.execute("BEGIN IMMEDIATE")
                     latest = self.snapshot(day, now, db)

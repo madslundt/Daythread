@@ -31,7 +31,8 @@ final class RecordingPlayback {
     private(set) var error: String?
     private(set) var waveformUnavailable = false
     @ObservationIgnored private weak var model: AppModel?
-    @ObservationIgnored private var fileURL: URL?
+    @ObservationIgnored private var downloadedFile: DownloadedAudio?
+    private var fileURL: URL? { downloadedFile?.url }
     @ObservationIgnored private var requestID = UUID()
     @ObservationIgnored private var progressTask: Task<Void, Never>?
     @ObservationIgnored private var scrubbing = false
@@ -51,16 +52,11 @@ final class RecordingPlayback {
         duration = max(0, durationHint.isFinite ? durationHint : 0)
         position = 0; peaks = []; error = nil; waveformUnavailable = false; loading = true
         let request = requestID, identity = model.archiveIdentity
-        var downloaded: URL?
-        defer {
-            if let downloaded { try? FileManager.default.removeItem(at: downloaded) }
-            if requestID == request { loading = false }
-        }
+        defer { if requestID == request { loading = false } }
         do {
             let audio = try await model.client().download(audioPath ?? "v1/audio/\(sourceID)", query: audioQuery)
-            downloaded = audio
             try Task.checkCancellation()
-            let waveformTask = Task.detached(priority: .utility) { try RecordingWaveform.read(url: audio) }
+            let waveformTask = Task.detached(priority: .utility) { try RecordingWaveform.read(url: audio.url) }
             do {
                 let waveform = try await withTaskCancellationHandler {
                     try await waveformTask.value
@@ -71,12 +67,12 @@ final class RecordingPlayback {
                 try Task.checkCancellation()
                 guard requestID == request, model.archiveIdentity == identity else { return }
                 waveformUnavailable = true
-                if let audioDuration = try? AVAudioPlayer(contentsOf: audio).duration, audioDuration.isFinite {
+                if let audioDuration = try? AVAudioPlayer(contentsOf: audio.url).duration, audioDuration.isFinite {
                     duration = max(0, audioDuration)
                 }
             }
             guard !Task.isCancelled, requestID == request, model.archiveIdentity == identity else { return }
-            fileURL = audio; downloaded = nil; ready = true
+            downloadedFile = audio; ready = true
             if let pendingBookmark { playFrom(pendingBookmark) }
             progressTask = Task { [weak self] in
                 while !Task.isCancelled, let delay = self?.updatePosition() {
@@ -197,8 +193,7 @@ final class RecordingPlayback {
     func close() {
         requestID = UUID(); progressTask?.cancel(); progressTask = nil
         if player != nil { model?.stopPlayback() }
-        if let fileURL { try? FileManager.default.removeItem(at: fileURL) }
-        fileURL = nil; ready = false; playing = false; loading = false
+        downloadedFile = nil; ready = false; playing = false; loading = false
         scrubbing = false; resumeAfterScrub = false; preview = nil; pendingBookmark = nil
     }
 

@@ -1,4 +1,5 @@
 import io
+import os
 import wave
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
@@ -11,10 +12,22 @@ from omi_local.settings import Settings
 
 
 @pytest.fixture
-def app_recording(tmp_path):
-    settings = Settings(data_dir=tmp_path, worker_enabled=False, timezone="UTC", _env_file=None)
+def app_recording(tmp_path, request):
+    database = {}
+    if getattr(request, "param", "sqlite") == "postgres":
+        url = os.environ.get("TEST_POSTGRES_URL")
+        if not url:
+            pytest.skip("TEST_POSTGRES_URL is not configured")
+        database = {"database_url": url, "database_schema": "test_recording_" + uuid4().hex}
+    settings = Settings(data_dir=tmp_path, worker_enabled=False, timezone="UTC", _env_file=None,
+                        **database)
     with TestClient(create_app(settings)) as client:
         store = client.app.state.memory.store
+        if database:
+            def cleanup_schema():
+                with store.database.pool.connection() as db:
+                    db.execute(f'DROP SCHEMA "{settings.database_schema}" CASCADE')
+            request.addfinalizer(cleanup_schema)
         rid, at = str(uuid4()), datetime(2026, 10, 20, 12, tzinfo=UTC)
         ids, texts, pcm_parts = [], [], []
         for index, text in enumerate(("First part.", "Second part.")):

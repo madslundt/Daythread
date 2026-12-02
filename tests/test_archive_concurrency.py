@@ -119,17 +119,17 @@ def test_concurrent_settings_updates_preserve_both_phone_changes(tmp_path, monke
 
 
 @pytest.mark.parametrize("operation", ["retention", "delete"])
-def test_failed_logical_removal_preserves_referenced_recording(tmp_path, monkeypatch, operation):
+def test_failed_logical_removal_preserves_referenced_recording(tmp_path, operation):
     store = Store(tmp_path)
     key = uuid4()
     at = datetime(2026, 10, 15, tzinfo=UTC)
     store.ingest(key, "omi", at, b"original recording", 1)
 
-    def failed_invalidation(db, purge_history=False):
-        raise OSError("Injected projection invalidation failure")
-
-    monkeypatch.setattr(store, "_invalidate_diaries", failed_invalidation)
-    with pytest.raises(OSError, match="Injected"):
+    event = "DELETE" if operation == "delete" else "UPDATE OF audio_available"
+    with store.connect() as db:
+        db.execute(f"CREATE TRIGGER fail_removal AFTER {event} ON audio "
+                   "BEGIN SELECT RAISE(ABORT, 'Injected removal failure'); END")
+    with pytest.raises(sqlite3.IntegrityError, match="Injected"):
         if operation == "delete":
             store.delete_audio(str(key))
         else:

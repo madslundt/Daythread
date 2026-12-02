@@ -1,6 +1,12 @@
 import SwiftUI
 import OmiCore
 
+struct DayChatContext: Identifiable {
+    let day: String
+    let filtered: Bool
+    var id: String { day }
+}
+
 enum ChatScope: Equatable {
     case all, day(String), range(String, String), meeting(String)
 
@@ -43,9 +49,11 @@ enum ChatScope: Equatable {
 
 struct ChatView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
     let initialScope: ChatScope?
     let initialQuestion: String
     let initialSessionID: String?
+    private let dayContext: DayChatContext?
     @State private var sheet: ChatSheet?
     @State private var followsLatest = true
     @State private var openedInitialSession = false
@@ -55,11 +63,11 @@ struct ChatView: View {
     @FocusState private var focused: Bool
     private enum ChatSheet: String, Identifiable { case history, scope; var id: String { rawValue } }
 
-    init(initialScope: ChatScope? = nil, initialQuestion: String = "", initialSessionID: String? = nil, chooseDateRange: Bool = false) {
-        self.initialScope = initialScope
+    init(initialScope: ChatScope? = nil, initialQuestion: String = "", initialSessionID: String? = nil, dayContext: DayChatContext? = nil) {
+        self.initialScope = dayContext.map { .day($0.day) } ?? initialScope
         self.initialQuestion = String(initialQuestion.prefix(2000))
         self.initialSessionID = initialSessionID
-        if chooseDateRange { _sheet = State(initialValue: .scope) }
+        self.dayContext = dayContext
     }
 
     private var cacheKey: String { model.archiveIdentity + ".chat" + (initialScope.map { "." + $0.cacheSuffix } ?? "") }
@@ -95,7 +103,8 @@ struct ChatView: View {
     private var scopeTitle: String {
         switch scope {
         case .all: L10n.text("All diaries · all days")
-        case .day(let day): L10n.text("Diary · ") + day
+        case .day(let day):
+            diary.date(for: day).map { diary.label($0, template: "EEEE d MMMM yyyy") } ?? day
         case .range(let start, let end): L10n.text("Diaries · ") + start + " – " + end
         case .meeting(let id): meetings.first(where: { $0["id"].text == id }).map(meetingTitle) ?? (id.isEmpty ? L10n.text("Choose a meeting") : L10n.text("Selected meeting"))
         }
@@ -119,8 +128,8 @@ struct ChatView: View {
                         if messages.isEmpty && pendingQuestion.isEmpty && !loading && !chat.generating {
                             ChatWelcomeView { chat.question = $0; focused = true }
                         }
-                        ForEach(Array(messages.enumerated()), id: \.element["id"].text) { _, message in
-                            ChatMessageView(message: message)
+                        ForEach(messages, id: \.self["id"].text) { message in
+                            ChatMessageView(message: message, cached: cached)
                         }
                         if !pendingQuestion.isEmpty {
                             ChatQuestionBubble(text: pendingQuestion)
@@ -170,7 +179,9 @@ struct ChatView: View {
                 .onChange(of: viewport.size.height) { _, _ in if followsLatest { proxy.scrollTo("chat.bottom", anchor: .bottom) } }
             }
         }
-        .background(Theme.canvas).navigationTitle(chat.title).navigationBarTitleDisplayMode(.inline)
+        .background(Theme.canvas)
+        .environment(\.timeZone, diary.calendar.timeZone)
+        .navigationTitle(dayContext == nil ? chat.title : L10n.text("Ask Daythread")).navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge: .top, spacing: 0) {
             Button { focused = false; sheet = .scope } label: {
                 HStack(spacing: 10) {
@@ -184,6 +195,9 @@ struct ChatView: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { composer }
         .toolbar {
+            if dayContext != nil {
+                ToolbarItem(placement: .cancellationAction) { Button(L10n.text("Done")) { dismiss() } }
+            }
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button { focused = false; sheet = .history } label: { Image(systemName: "clock.arrow.circlepath") }
                     .accessibilityLabel(L10n.text("Conversation history")).accessibilityIdentifier("chat.history")
@@ -236,6 +250,10 @@ struct ChatView: View {
 
     private var composer: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if dayContext?.filtered == true {
+                Text(L10n.text("Chat uses all entries in the chosen period, regardless of these filters."))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             if let error {
                 HStack(alignment: .top) {
                     ErrorNote(message: error)
@@ -277,7 +295,20 @@ struct ChatView: View {
         }.padding(.horizontal, 16).padding(.vertical, 10).frame(maxWidth: 760).frame(maxWidth: .infinity).background(.bar)
     }
 
-    private var scopeControls: some View {
+    @ViewBuilder private var scopeControls: some View {
+        if let dayContext {
+            Section {
+                Button(L10n.text("This day"), systemImage: "calendar") { selectShortcut(.day(dayContext.day)) }
+                Button(L10n.text("This week"), systemImage: "calendar.badge.clock") {
+                    let date = diary.date(for: dayContext.day) ?? model.now
+                    let week = diary.dateRange(for: .week, containing: date)
+                    selectShortcut(.range(diary.dayKey(week.lowerBound), diary.dayKey(week.upperBound)))
+                }
+                Button(L10n.text("Date range"), systemImage: "calendar.badge.plus") {
+                    if scope.kind != "range" { newConversation(.range(dayContext.day, dayContext.day)) }
+                }
+            }.disabled(loading)
+        }
         Section {
             Picker(L10n.text("Chat with"), selection: Binding(get: { scope.kind }, set: changeKind)) {
                 Text(L10n.text("All diaries")).tag("all")
@@ -357,5 +388,10 @@ struct ChatView: View {
     private func newConversation(_ selection: ChatScope, clearDraft: Bool = false) {
         followsLatest = true
         chat.newConversation(selection, clearDraft: clearDraft)
+    }
+
+    private func selectShortcut(_ selection: ChatScope) {
+        if selection != scope { newConversation(selection) }
+        sheet = nil
     }
 }

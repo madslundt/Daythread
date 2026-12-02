@@ -19,20 +19,22 @@ class ScopedRecaps(Recaps):
         # Per-day presentation choices do not enter independent filtered caches.
         return SummaryTemplate()
 
-    def group_key(self, group):
-        return digest({"scope": self.scope, "conversation": super().group_key(group)})
+    def group_key(self, group, db=None):
+        conversation = self.memory.recaps.group_key(group, db)
+        return digest({"scope": self.scope, "conversation": conversation})
 
     def snapshot(self, day, now, db=None):
-        if db is None:
-            with self.memory.store.connect() as connection:
-                connection.execute("BEGIN")
-                return self.snapshot(day, now, connection)
+        with self.memory.recaps.read_view(now, db) as view:
+            return self._snapshot(day, view)
+
+    def _snapshot(self, day, view):
+        db = view.db
         selected = matching_source_ids(db, **self.scope)
         if selected is None:
             raise ValueError("A filtered recap requires a tag or location filter")
         start, end = map(stamp, self.memory.day_window(day))
-        original = self.memory.recaps.groups(now, db)
-        rows = self.memory.store.recap_snapshot(db)["rows"]
+        original = view.groups
+        rows = view.snapshot["rows"]
         members = [row for row in rows if row["id"] in selected
                    and row["started_at"] < end and row["ended_at"] > start]
         ids = {row["id"] for row in members}
@@ -42,7 +44,7 @@ class ScopedRecaps(Recaps):
             if sources:
                 groups.append(Conversation(
                     sources, group.closed_at if group.ready else None, group.basis,
-                    (self.memory.recaps.group_key(group),), group.hints,
+                    (self.memory.recaps.group_key(group, db),), group.hints,
                 ))
         definitions = {}
         for field, table in (("tag_id", "conversation_tags"), ("zone_id", "location_zones")):
@@ -54,7 +56,7 @@ class ScopedRecaps(Recaps):
             "scope": self.scope, "definitions": definitions, "day": day.isoformat(),
             "members": [(row["id"], row["source_version"], row["transcript_version"], row["state"])
                         for row in members],
-            "groups": [(self.group_key(group), group.ready) for group in groups],
+            "groups": [(self.group_key(group, db), group.ready) for group in groups],
             "prompt": DAY_PROMPT_VERSION, "version": "filtered-originals-1",
             "model": self.memory.settings.llm_route("summary").identity,
             "language": self.memory.settings.summary_language.lower(),
@@ -90,6 +92,7 @@ class ScopedRecaps(Recaps):
             saved = self.cache.get("day:" + snapshot["key"], db)
         if saved is None:
             return base
+        self.refresh_playback(saved["sources"], {r["id"]: r for r in snapshot["members"]})
         return saved | self.status(snapshot["groups"]) | {
             "stale": False, "scope": self.scope, "scope_fingerprint": snapshot["key"],
             "no_matching_sources": not snapshot["members"],

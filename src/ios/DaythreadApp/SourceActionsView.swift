@@ -9,7 +9,7 @@ struct SourceActionsView: View {
     @State private var confirmingDelete = false
     @State private var busy = false
     @State private var error: String?
-    @State private var exportedAudio: URL?
+    @State private var exportedAudio: DownloadedAudio?
     @State private var operation: Task<Void, Never>?
     @State private var requestID = UUID()
     private var sourceID: String { source["id"].text }
@@ -34,7 +34,7 @@ struct SourceActionsView: View {
             }.accessibilityIdentifier("source.correctionHistory")
             if canPlay {
                 if let exportedAudio {
-                    ShareLink(item: exportedAudio) { Label(L10n.text("Share audio"), systemImage: "square.and.arrow.up") }
+                    ShareLink(item: exportedAudio.url) { Label(L10n.text("Share audio"), systemImage: "square.and.arrow.up") }
                 } else {
                     Button(L10n.text("Export audio"), systemImage: "square.and.arrow.up") { exportAudio() }
                         .disabled(busy).accessibilityIdentifier("source.exportAudio")
@@ -52,7 +52,6 @@ struct SourceActionsView: View {
         }
         .onDisappear {
             requestID = UUID(); operation?.cancel(); operation = nil; busy = false
-            if let exportedAudio { try? FileManager.default.removeItem(at: exportedAudio) }
             exportedAudio = nil
         }
     }
@@ -64,9 +63,7 @@ struct SourceActionsView: View {
             defer { if requestID == request { busy = false; operation = nil } }
             do {
                 let file = try await model.client().download("v1/audio/\(sourceID)", query: [:])
-                guard !Task.isCancelled, requestID == request, model.archiveIdentity == identity else {
-                    try? FileManager.default.removeItem(at: file); return
-                }
+                guard !Task.isCancelled, requestID == request, model.archiveIdentity == identity else { return }
                 exportedAudio = file
             } catch {
                 guard !Task.isCancelled, requestID == request, model.archiveIdentity == identity else { return }

@@ -2,7 +2,7 @@
 
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 
 from .chat_context import request_tokens
 from .inference import (
@@ -56,6 +56,31 @@ class CoherenceValidationError(InferenceError):
     def __init__(self, code: str):
         self.code = code
         super().__init__("Invalid completed summary coherence edit")
+
+
+class CoherenceReviewRejected(InferenceError):
+    def __init__(self, trace: dict, code: str):
+        self.trace = trace
+        self.code = code
+        super().__init__("Completed summary coherence review failed validation")
+
+
+async def review_recap_draft(
+    review: Callable[[list[dict], str, str], Awaitable[tuple[str, dict]]],
+    sources: list[dict], draft: str, purpose: str,
+) -> tuple[str, dict]:
+    try:
+        return await review(sources, draft, purpose)
+    except CoherenceReviewRejected as rejected:
+        # A failed edit cannot replace the draft. Require the draft to meet the
+        # editor's own structural and citation checks before keeping it.
+        try:
+            validated = validate_edit(draft, sources, draft)
+        except CoherenceValidationError:
+            raise rejected from None
+        return validated, rejected.trace | {
+            "status": "kept_draft", "validation_error": rejected.code,
+        }
 
 
 def request(

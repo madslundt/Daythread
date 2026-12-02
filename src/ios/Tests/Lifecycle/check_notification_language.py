@@ -3,26 +3,35 @@
 Run normally for green; --baseline drops the language transport field to
 reproduce English notifications with a configured Danish interface.
 """
-from pathlib import Path
+
 import argparse
 import subprocess
 import tempfile
+from pathlib import Path
+
 ROOT = Path(__file__).resolve().parents[4]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--baseline", action="store_true")
 args = parser.parse_args()
-source=(ROOT/'src/ios/DaythreadApp/CompletionNotifications.swift').read_text()
+source = (ROOT / "src/ios/DaythreadApp/CompletionNotifications.swift").read_text()
+
+
 def method(name):
-    marker='func '+name+'('
-    start=source.index(marker)
-    body=source.index('{',start)
-    depth=1; end=body+1
+    marker = "func " + name + "("
+    start = source.index(marker)
+    body = source.index("{", start)
+    depth = 1
+    end = body + 1
     while depth:
-        if source[end]=='{':depth+=1
-        elif source[end]=='}':depth-=1
-        end+=1
+        if source[end] == "{":
+            depth += 1
+        elif source[end] == "}":
+            depth -= 1
+        end += 1
     return source[start:end]
-code=r'''
+
+
+code = r"""
 import Foundation
 struct UIBackgroundTaskIdentifier: Equatable { let value:Int; static let invalid = Self(value:-1) }
 @MainActor final class UIApplication {
@@ -35,12 +44,21 @@ struct UIBackgroundTaskIdentifier: Equatable { let value:Int; static let invalid
  static let languages = ["en", "da", "de", "es", "fr", "nb", "sv"]
  static var preference="da"
  static var deviceLanguages=["en-US"]
- static var language:String { resolveLanguage(preference:preference, preferredLanguages:deviceLanguages) }
+ static var language:String {
+  resolveLanguage(preference:preference, preferredLanguages:deviceLanguages)
+ }
  static func error(_ error:Error)->String { "failure" }
  __RESOLVE__
 }
-struct CompletionNotification:Decodable { let id:UUID; let kind:String; let target:Target; struct Target:Decodable {let jobID:UUID?} }
-struct Inbox { var cursor=0; mutating func receive(_ event:CompletionNotification)->Bool {false}; mutating func advanceCursor(to:Int){cursor=to} }
+struct CompletionNotification:Decodable {
+ let id:UUID; let kind:String; let target:Target
+ struct Target:Decodable {let jobID:UUID?}
+}
+struct Inbox {
+ var cursor=0
+ mutating func receive(_ event:CompletionNotification)->Bool {false}
+ mutating func advanceCursor(to:Int){cursor=to}
+}
 enum JSONValue:Equatable {case bool(Bool),null;subscript(_ key:String)->Self{.bool(true)} }
 @MainActor final class Client {
  struct Call {let path:String;let method:String;let body:[String:Any];let query:[String:String]}
@@ -49,7 +67,9 @@ enum JSONValue:Equatable {case bool(Bool),null;subscript(_ key:String)->Self{.bo
  var delayForegroundRegistration=false
  func request(_ path:String,method:String="GET",body:[String:Any]?=nil) async throws -> JSONValue {
   calls.append(.init(path:path,method:method,body:body ?? [:],query:[:]))
-  if delayForegroundRegistration && method=="PUT" && body?["active"] as? Bool == true {try await Task.sleep(for:.seconds(30))}
+  if delayForegroundRegistration && method=="PUT" && body?["active"] as? Bool == true {
+   try await Task.sleep(for:.seconds(30))
+  }
   return .bool(true)
  }
  func decoded<T:Decodable>(_ path:String,query:[String:String],as:T.Type) async throws -> T {
@@ -59,6 +79,8 @@ enum JSONValue:Equatable {case bool(Bool),null;subscript(_ key:String)->Self{.bo
 }
 typealias BackendClient = Client
 @MainActor final class Harness {
+ struct Model { let capturePhoneID = UUID() }
+ var model:Model?=Model()
  var active=false
  var generation=UUID()
  var operation:Task<Void,Never>?
@@ -87,19 +109,30 @@ typealias BackendClient = Client
 __METHODS__
 }
 @main struct Main {
- @MainActor static func waitForFeed(_ client:Client,_ count:Int) async {for _ in 0..<10000 {if client.feeds>=count {return}; await Task.yield()}; preconditionFailure("Feed request did not start")}
+ @MainActor static func waitForFeed(_ client:Client,_ count:Int) async {
+  for _ in 0..<10000 {
+   if client.feeds >= count {return}
+   await Task.yield()
+  }
+  preconditionFailure("Feed request did not start")
+ }
  @MainActor static func main() async {
   let service=Harness();let client=service.client!
   service.active=true
   let task=Task {await service.foregroundLoop(generation:service.generation)}
   await waitForFeed(client,1);task.cancel();await task.value
-  precondition(client.calls.first{$0.method=="PUT"}?.body["interface_language"] as? String == "da","RED: configured Danish missing from registration")
-  precondition(client.calls.first{$0.path=="v1/notifications"}?.query["interface_language"] == "da","Configured language missing from feed")
+  precondition(client.calls.first{$0.method=="PUT"}?.body["interface_language"] as? String == "da",
+               "RED: configured Danish missing from registration")
+  precondition(client.calls.first{$0.path=="v1/notifications"}?.query["interface_language"] == "da",
+               "Configured language missing from feed")
   L10n.preference="en"
   service.setActive(true)
   await waitForFeed(client,2);service.operation?.cancel();await service.operation?.value
-  precondition(service.clearCount == 1 && client.calls.last{$0.path=="v1/notifications"}?.query["after"] == "0", "Language change must rehydrate old previews")
-  precondition(client.calls.filter{$0.method=="PUT"}.count==2,"Same token must register again after language changes")
+  precondition(service.clearCount == 1 &&
+               client.calls.last{$0.path=="v1/notifications"}?.query["after"] == "0",
+               "Language change must rehydrate old previews")
+  precondition(client.calls.filter{$0.method=="PUT"}.count==2,
+               "Same token must register again after language changes")
   precondition(client.calls.last{$0.method=="PUT"}?.body["interface_language"] as? String == "en")
   precondition(client.calls.last{$0.path=="v1/notifications"}?.query["interface_language"] == "en")
   let race=Harness();let transport=race.client!
@@ -110,23 +143,25 @@ __METHODS__
   race.setActive(false)
   await race.operation?.value
   let last=transport.calls.last{$0.method=="PUT"}
-  precondition(last?.body["interface_language"] as? String == "en" && last?.body["active"] as? Bool == false,"Language update must survive immediate backgrounding")
+  precondition(last?.body["interface_language"] as? String == "en" &&
+               last?.body["active"] as? Bool == false,
+               "Language update must survive immediate backgrounding")
   print("PASS: configured DA registration/feed, same-token EN update, DA→EN→background handoff")
  }
 }
-'''
-methods='\n'.join(method(n) for n in ['setActive','foregroundLoop','readFeed'])
+"""
+methods = "\n".join(method(n) for n in ["setActive", "foregroundLoop", "readFeed"])
 if args.baseline:
-    methods=methods.replace(', "interface_language": language', '')
-code=code.replace('__METHODS__',methods)
-localization=(ROOT/'src/ios/Sources/OmiCore/AppLocalization.swift').read_text()
-start=localization.index('public static func resolveLanguage(')
-end=localization.index('    public static var locale', start)
-code=code.replace('__RESOLVE__',localization[start:end])
+    methods = methods.replace(', "interface_language": language', "")
+code = code.replace("__METHODS__", methods)
+localization = (ROOT / "src/ios/Sources/OmiCore/AppLocalization.swift").read_text()
+start = localization.index("public static func resolveLanguage(")
+end = localization.index("    public static var locale", start)
+code = code.replace("__RESOLVE__", localization[start:end])
 with tempfile.TemporaryDirectory(prefix="daythread-notification-language-") as directory:
-    directory=Path(directory)
-    swift=directory/'Check.swift'
-    binary=directory/'check'
+    directory = Path(directory)
+    swift = directory / "Check.swift"
+    binary = directory / "check"
     swift.write_text(code)
-    subprocess.run(['swiftc','-parse-as-library',str(swift),'-o',str(binary)],check=True)
-    subprocess.run([str(binary)],check=True,timeout=10)
+    subprocess.run(["swiftc", "-parse-as-library", str(swift), "-o", str(binary)], check=True)
+    subprocess.run([str(binary)], check=True, timeout=10)

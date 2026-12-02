@@ -331,7 +331,8 @@ async def test_recording_titles_receive_summary_language_instruction(tmp_path, l
             assert f"language with code {language}" in task
         return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps({
             "title": "Dagens planer",
-            "sections": [{"title": "Dagens planer", "start_quote": transcript}],
+            "sections": [{"title": "Dagens planer", "start_quote": transcript,
+                          "summary": "Vi aftalte at mødes i morgen."}],
         })}}]})
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:

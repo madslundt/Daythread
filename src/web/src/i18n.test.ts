@@ -4,20 +4,20 @@ import { dayLabel } from "./format";
 import { monthLabel } from "./calendarDates";
 
 describe("interface localization", () => {
-  afterEach(() => {
-    setLanguagePreference("system");
+  afterEach(async () => {
+    await setLanguagePreference("system");
     vi.unstubAllGlobals();
   });
 
-  it("uses a supported device language and lets this device override it", () => {
+  it("uses a supported device language and lets this device override it", async () => {
     vi.stubGlobal("navigator", { languages: ["da-DK", "en-US"], language: "da-DK" });
-    setLanguagePreference("system");
+    await setLanguagePreference("system");
     expect(interfaceLanguage()).toBe("da");
     expect(t("Today")).toBe("I dag");
 
-    setLanguagePreference("en");
+    await setLanguagePreference("en");
     expect(t("Today")).toBe("Today");
-    setLanguagePreference("da");
+    await setLanguagePreference("da");
     expect(t("A new untranslated string")).toBe("A new untranslated string");
     expect(t("{count} new recordings", { count: 2 })).toBe("2 new recordings");
   });
@@ -29,22 +29,22 @@ describe("interface localization", () => {
     ["nb-NO", "nb", "I dag"],
     ["no-NO", "nb", "I dag"],
     ["sv-SE", "sv", "Idag"],
-  ])("resolves %s to its supported interface catalog", (device, expected, today) => {
+  ])("resolves %s to its supported interface catalog", async (device, expected, today) => {
     vi.stubGlobal("navigator", { languages: [device, "en-US"] });
-    setLanguagePreference("system");
+    await setLanguagePreference("system");
     expect(interfaceLanguage()).toBe(expected);
     expect(t("Today")).toBe(today);
   });
 
-  it("follows browser language priority and falls back to English", () => {
+  it("follows browser language priority and falls back to English", async () => {
     vi.stubGlobal("navigator", { languages: ["ja-JP", "fr-FR", "de-DE"] });
-    setLanguagePreference("system");
+    await setLanguagePreference("system");
     expect(interfaceLanguage()).toBe("fr");
     vi.stubGlobal("navigator", { languages: ["ja-JP"] });
     expect(interfaceLanguage()).toBe("en");
   });
 
-  it.each(interfaceLanguages)("persists %s and uses it for date formatting", (language) => {
+  it.each(interfaceLanguages)("persists %s and uses it for date formatting", async (language) => {
     const saved = new Map<string, string>();
     vi.stubGlobal("localStorage", {
       getItem: (key: string) => saved.get(key) ?? null,
@@ -52,7 +52,7 @@ describe("interface localization", () => {
       removeItem: (key: string) => saved.delete(key),
     });
     vi.stubGlobal("navigator", { languages: ["en-US"] });
-    setLanguagePreference(language);
+    await setLanguagePreference(language);
     expect(saved.get("daythread.interfaceLanguage")).toBe(language);
     expect(languagePreference()).toBe(language);
     const date = new Date("2026-10-17T12:00:00Z");
@@ -62,18 +62,18 @@ describe("interface localization", () => {
     expect(monthLabel("2026-10")).toBe(new Intl.DateTimeFormat(displayLocale(), {
       year: "numeric", month: "long", timeZone: "UTC",
     }).format(date));
-    setLanguagePreference("system");
+    await setLanguagePreference("system");
     expect(saved.has("daythread.interfaceLanguage")).toBe(false);
     expect(interfaceLanguage()).toBe("en");
   });
 
-  it("keeps the language usable when browser storage is unavailable", () => {
+  it("keeps the language usable when browser storage is unavailable", async () => {
     vi.stubGlobal("localStorage", {
       getItem: () => { throw new Error("Storage disabled"); },
       setItem: () => { throw new Error("Storage disabled"); },
       removeItem: () => { throw new Error("Storage disabled"); },
     });
-    setLanguagePreference("es");
+    await setLanguagePreference("es");
     expect(t("Today")).toBe("Hoy");
   });
 });

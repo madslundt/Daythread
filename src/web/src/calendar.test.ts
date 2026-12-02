@@ -1,7 +1,48 @@
-import { describe, expect, it } from "vitest";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
+import { MonthCalendar } from "./Calendar";
 import { monthDays, monthLabel, shiftMonth } from "./calendarDates";
 
+vi.mock("./useResource", () => ({
+  useResource: () => ({
+    data: {
+      month: "2026-10",
+      days: [
+        { day: "2026-10-01", has_recordings: true, has_summary: false },
+        { day: "2026-10-02", has_recordings: true, has_summary: true },
+        { day: "2026-10-03", has_summary: true },
+      ],
+    },
+    loading: false,
+    refresh: () => {},
+  }),
+}));
+
 describe("month calendar", () => {
+  it("uses a single summary dot when a day also has recordings", () => {
+    const html = renderToStaticMarkup(createElement(MonthCalendar, {
+      day: "2026-10-02", today: "2026-10-04", onDay: () => {},
+    }));
+    const buttonFor = (day: string) => {
+      const button = html.match(new RegExp(`<button[^>]+data-day="${day}"[^>]*>.*?</button>`))?.[0];
+      expect(button).toBeDefined();
+      return button!;
+    };
+    const recordings = buttonFor("2026-10-01");
+    expect(recordings).toContain('class="recording-dot"');
+    expect(recordings).toContain(", recordings available");
+    expect(recordings).not.toContain('class="summary-dot"');
+    for (const day of ["2026-10-02", "2026-10-03"]) {
+      const summary = buttonFor(day);
+      expect(summary).toContain('class="summary-dot"');
+      expect(summary).toContain(", summary available");
+      expect(summary).not.toContain('class="recording-dot"');
+      expect(summary).not.toContain(", recordings available");
+    }
+    expect(buttonFor("2026-10-04")).not.toMatch(/(?:recording|summary)-dot/);
+  });
+
   it("aligns the first day to a Monday-first week and pads complete weeks", () => {
     const days = monthDays("2026-10");
     expect(days.slice(0, 4)).toEqual([null, null, null, "2026-10-01"]);

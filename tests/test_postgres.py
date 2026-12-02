@@ -11,6 +11,7 @@ import pytest
 
 from omi_local.postgres import PostgresDatabase
 from omi_local.store import Store
+from omi_local.voice_activity import VERSION as ACTIVITY_VERSION
 
 URL = os.environ.get("TEST_POSTGRES_URL")
 pytestmark = pytest.mark.skipif(not URL, reason="TEST_POSTGRES_URL is not configured")
@@ -101,6 +102,11 @@ def test_postgres_json_activity_keeps_nested_objects(pg_store):
     snapshot = pg_store.recap_snapshot()
     actual = json.loads(snapshot["rows"][0]["transcription_details"])
     assert actual["voice_activity"] == activity
+    pending = pg_store.pending_recap_activity()
+    assert [row["id"] for row in pending] == [key]
+    pg_store.save_recap_activity(key, pending[0]["digest"],
+                                 activity | {"version": ACTIVITY_VERSION})
+    assert pg_store.pending_recap_activity() == []
 
 
 def test_postgres_sqlite_import_export_preserves_versions_and_order(pg_store, tmp_path):

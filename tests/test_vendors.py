@@ -24,7 +24,8 @@ KEY = "pk_private_vendor_integration_key"
 
 
 @pytest.fixture
-def settings(tmp_path):
+def settings(tmp_path, monkeypatch):
+    monkeypatch.setattr("omi_local.archive_store.utc_now", lambda: AT + timedelta(days=1))
     return Settings(
         data_dir=tmp_path / "archive", worker_enabled=False, timezone="UTC",
         pocket_api_key=KEY, _env_file=None,

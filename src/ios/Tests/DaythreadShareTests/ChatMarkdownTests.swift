@@ -6,6 +6,61 @@ import OmiCore
 
 @MainActor
 final class ChatMarkdownTests: XCTestCase {
+    func testChatCitationsOpenTheCitedPartAndLeaveCodeAndLinksIntact() throws {
+        let first = "1b794457-6e91-4fdb-b8de-4f0e052f78f0"
+        let second = "2b794457-6e91-4fdb-b8de-4f0e052f78f0"
+        let related = "3b794457-6e91-4fdb-b8de-4f0e052f78f0"
+        let unknown = "4b794457-6e91-4fdb-b8de-4f0e052f78f0"
+        let answer = """
+        🧵 Follow-up [\(second), \(first)] and unmatched [\(first), \(unknown)].
+
+        `Example [\(related)]` and [link [\(related)]](https://example.com).
+
+        ```
+        Fenced example [\(related)]
+        ```
+        """
+        func source(_ id: String, recording: String, start: String, end: String) -> JSONValue {
+            .object(["id": .string(id), "recording_id": .string(recording), "started_at": .string(start), "ended_at": .string(end)])
+        }
+        let token = UUID()
+        let presentation = ChatRecordingCitations(answer: answer, sources: [
+            source(first, recording: first, start: "2026-11-18T12:00:00Z", end: "2026-11-18T12:00:10Z"),
+            source(second, recording: first, start: "2026-11-18T12:00:20Z", end: "2026-11-18T12:00:30Z"),
+            source(related, recording: related, start: "2026-11-18T12:00:25Z", end: "2026-11-18T12:00:35Z"),
+        ], token: token)
+        XCTAssertEqual(presentation.groups.map(\.cited), [true, false])
+        XCTAssertEqual(presentation.groups.first?.entries.map(\.id), [first, second])
+        XCTAssertEqual(presentation.groups.first?.primary.id, second)
+        let url = try XCTUnwrap(URL(string: "daythread-citation://\(token.uuidString)/\(second)"))
+        XCTAssertEqual(presentation.links, [url: second])
+        XCTAssertEqual(presentation.markdown, answer.replacingOccurrences(of: "[\(second), \(first)]", with: "[1](\(url.absoluteString))"))
+    }
+
+    func testChatExcerptPlaybackRequiresExactUnicodeEvidenceAndTiming() throws {
+        let id = "1b794457-6e91-4fdb-b8de-4f0e052f78f0"
+        let excerpt = "Cafe\u{301} plan"
+        let text = "🧵 " + excerpt
+        let source: [String: JSONValue] = [
+            "id": .string(id), "text": .string(text),
+            "started_at": .string("2026-11-18T12:00:00Z"), "ended_at": .string("2026-11-18T12:00:30Z"),
+            "matches": .array([
+                .object(["start_offset": .number(2), "end_offset": .number(12), "text": .string(excerpt)]),
+                .object(["start_offset": .number(2), "end_offset": .number(12), "text": .string("Café plan")]),
+            ]),
+        ]
+        func turn(end: Double) -> JSONValue {
+            .array([.object(["start_offset": .number(2), "end_offset": .number(12), "start": .number(3), "end": .number(end)])])
+        }
+        let playable = try XCTUnwrap(ChatRecordingSource(source: .object(source.merging(["transcript_turns": turn(end: 7)]) { _, new in new })))
+        XCTAssertEqual(playable.excerpts.count, 1)
+        XCTAssertEqual(playable.excerpts.first?.text, excerpt)
+        XCTAssertEqual(playable.excerpts.first?.timing, RecordingSkipInterval(start: 3, end: 7))
+        let untimed = try XCTUnwrap(ChatRecordingSource(source: .object(source.merging(["transcript_turns": turn(end: 31)]) { _, new in new })))
+        XCTAssertEqual(untimed.excerpts.first?.text, excerpt)
+        XCTAssertNil(untimed.excerpts.first?.timing)
+    }
+
     private let answer = """
     **Weekend summary**
 

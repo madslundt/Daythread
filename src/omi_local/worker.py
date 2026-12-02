@@ -144,76 +144,95 @@ async def process_one(memory: Memory) -> bool:
     return True
 
 
+def interval_days(start: str, end: str, now: datetime):
+    first = datetime.fromisoformat(start).astimezone(now.tzinfo).date()
+    last = datetime.fromisoformat(end) - timedelta(microseconds=1)
+    last = min(last.astimezone(now.tzinfo).date(), now.date())
+    while first <= last:
+        yield first
+        first += timedelta(days=1)
+
+
 def recorded_days(memory: Memory, now: datetime) -> list[date]:
     """Include historical and cross-midnight arrivals in the archive's timezone."""
-    days: set[date] = set()
-    for row in memory.store.recorded_intervals():
-        first = datetime.fromisoformat(row["started_at"]).astimezone(now.tzinfo).date()
-        last = datetime.fromisoformat(row["ended_at"]) - timedelta(microseconds=1)
-        last = last.astimezone(now.tzinfo).date()
-        while first <= min(last, now.date()):
-            days.add(first)
-            first += timedelta(days=1)
-    return sorted(days)
+    return sorted({day for row in memory.store.recorded_intervals()
+                   for day in interval_days(row["started_at"], row["ended_at"], now)})
+
+
+def pending_recap_days(memory: Memory, now: datetime, batcher: RecapBatcher | None) -> list[date]:
+    due = []
+    with memory.recaps.read_view(now) as view:
+        saved = {row["day"]: row["fingerprint"] for row in view.db.execute(
+            "SELECT day,fingerprint FROM diary"
+        )}
+        owned = {day for row in view.db.execute(
+            "SELECT days FROM reprocessing_jobs "
+            "WHERE state IN ('queued','transcribing','summarizing')"
+        ) for day in json.loads(row["days"])}
+        if batcher:
+            for day in owned:
+                batcher.pending.pop(day, None)
+        groups_by_day = {}
+        for group in view.groups:
+            for day in interval_days(group.start, group.end, now):
+                groups_by_day.setdefault(day, []).append(group)
+        days = {day for row in view.snapshot["rows"]
+                for day in interval_days(row["started_at"], row["ended_at"], now)}
+        for day in sorted(days, key=lambda day: (day != now.date(), day)):
+            key = day.isoformat()
+            if key in owned:
+                continue
+            current = groups_by_day.get(day, [])
+            try:
+                if key in saved:
+                    up_to_date = saved[key] == memory.recaps.day_key(current, day, view.db)
+                else:
+                    up_to_date = not any(g.ready for g in current)
+                if up_to_date:
+                    if batcher:
+                        batcher.pending.pop(key, None)
+                    continue
+                if batcher:
+                    candidates = [g for g in current if g.ready or all(
+                        finished_file(row) for row in g.sources
+                    )]
+                    keys = [memory.recaps.group_key(g, view.db) for g in candidates]
+                    capture_stop_due = any(
+                        g.ready and g.basis == "capture_stopped" and not view.db.execute(
+                            "SELECT 1 FROM recap_summaries WHERE fingerprint=?", (group_key,)
+                        ).fetchone()
+                        for g, group_key in zip(candidates, keys, strict=True)
+                    )
+                    if not capture_stop_due and not batcher.ready(
+                        key, digest(keys), now, busy=any(not g.ready for g in candidates)
+                    ):
+                        continue
+                due.append(day)
+            except Exception as exc:
+                logger.warning("Automatic recap will retry (%s)", type(exc).__name__)
+    return due
 
 
 async def scheduled_recaps(memory: Memory, batcher: RecapBatcher | None = None) -> None:
     if not memory.settings.llm_enabled:
         return
     now = utc_now().astimezone(ZoneInfo(memory.settings.timezone))
-    groups = memory.recaps.groups(now)
-    today = now.date()
-    days = recorded_days(memory, now)
-    if days and days[-1] == today:
-        # A backfill should not make ready evidence for the current day wait its turn.
-        days.insert(0, days.pop())
+    days = await asyncio.to_thread(pending_recap_days, memory, now, batcher)
     for day in days:
         if not memory.settings.llm_enabled:
             return
         try:
-            key = day.isoformat()
+            # A redo may have claimed this day while an earlier day was generating.
             with memory.store.connect() as db:
                 owned = db.execute(
                     "SELECT 1 FROM reprocessing_jobs "
                     "WHERE state IN ('queued','transcribing','summarizing') "
-                    "AND ? IN (SELECT value FROM json_each(days)) LIMIT 1", (key,),
+                    "AND ? IN (SELECT value FROM json_each(days)) LIMIT 1", (day.isoformat(),)
                 ).fetchone()
-            if owned:
-                # Redo owns its exact snapshot, including cross-midnight spillover.
-                # An automatic recap must not hold recap_lock while awaiting topic work.
-                if batcher:
-                    batcher.pending.pop(key, None)
-                continue
-            current = memory.recaps.for_day(groups, day)
-            saved = memory.store.diary(key)
-            if not saved and not any(group.ready for group in current):
-                if batcher:
-                    batcher.pending.pop(key, None)
-                continue
-            if saved and saved["fingerprint"] == memory.recaps.day_key(current, day=day):
-                if batcher:
-                    batcher.pending.pop(key, None)
-                continue
+            if not owned:
+                await memory.recap(day)
             if batcher:
-                # Capture stops already waited their two-minute grace period.
-                # Start new preparation immediately when that boundary becomes ready.
-                capture_stop_due = any(
-                    group.ready and group.basis == "capture_stopped"
-                    and memory.recaps.group_summary(memory.recaps.group_key(group)) is None
-                    for group in current
-                )
-                # Ongoing live speech cannot enter a timed batch or delay an upload.
-                candidates = [group for group in current if group.ready or all(
-                    finished_file(row) for row in group.sources
-                )]
-                fingerprint = digest([memory.recaps.group_key(group) for group in candidates])
-                if not capture_stop_due and not batcher.ready(key, fingerprint, now, busy=any(
-                    not group.ready for group in candidates
-                )):
-                    continue
-            await memory.recap(day)
-            if batcher:
-                batcher.pending.pop(key, None)
+                batcher.pending.pop(day.isoformat(), None)
         except Exception as exc:
             reason = str(exc) if isinstance(exc, InferenceError) else type(exc).__name__
             logger.warning("Automatic recap will retry (%s: %s)", type(exc).__name__, reason)
@@ -223,7 +242,7 @@ async def scheduled_decisions(memory: Memory) -> None:
     if not memory.settings.llm_enabled:
         return
     now = utc_now().astimezone(ZoneInfo(memory.settings.timezone))
-    for day in recorded_days(memory, now):
+    for day in await asyncio.to_thread(recorded_days, memory, now):
         if not memory.settings.llm_enabled:
             return
         try:

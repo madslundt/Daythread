@@ -8,7 +8,7 @@ from fastapi import HTTPException
 
 from .conversation_state import conversations, meeting_timeline
 from .domain import stamp, utc_now
-from .speakers import fingerprint
+from .speakers import SpeakerSources, fingerprint
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +23,7 @@ def discover(memory) -> int:
         snapshot = memory.store.recap_snapshot(db)
         timeline = meeting_timeline(snapshot, now)
         groups = conversations(snapshot, now, 5 * 60, timeline=timeline)
+        index = SpeakerSources(snapshot, timeline, now, groups)
         for group in groups:
             if not group.ready or not group.sources:
                 continue
@@ -31,7 +32,7 @@ def discover(memory) -> int:
                 group.sources[0]["id"],
                 db,
                 snapshot=snapshot,
-                groups=groups,
+                index=index,
                 timeline=timeline,
             )
             if any(source["state"] != "done" for source in scope["rows"]):

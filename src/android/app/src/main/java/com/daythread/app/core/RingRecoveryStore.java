@@ -88,18 +88,18 @@ final class RingRecoveryStore {
                 throw new OmiRingProtocol.Invalid(OmiRingProtocol.Failure.OVERLAP);
             outbox.checkSpace(record.raw().length + frames.size() + pcm.size() + 8192L);
             byte[] wav = wav(pcm.toByteArray());
-            Outbox.atomic(original, record.raw());
-            Outbox.atomic(new File(directory, id + ".frames"), frames.toByteArray());
-            Outbox.atomic(new File(directory, id + ".wav"), wav);
+            outbox.writeFile(original, record.raw());
+            outbox.writeFile(new File(directory, id + ".frames"), frames.toByteArray());
+            outbox.writeFile(new File(directory, id + ".wav"), wav);
             Json data = new Json().put("device_id", device).put("started_at", record.capturedAt().toString())
                 .put("ended_at", end.toString()).put("codec_id", codec).put("source_kind", "manual_upload").put("source_id", source);
             Json manifest = new Json().put("id", id).put("kind", "audio").put("profile", destination.profile())
                 .put("endpoints", new Json.JsonArray(destination.endpoints())).put("data", data);
-            Outbox.atomic(new File(directory, id + ".json"), manifest.toString().getBytes(StandardCharsets.UTF_8));
+            outbox.writeFile(new File(directory, id + ".json"), manifest.toString().getBytes(StandardCharsets.UTF_8));
             syncDirectory(); count++;
         }
         long next = Math.max(cursor(destination, device, ring), records.get(records.size() - 1).sequence() + 1);
-        Outbox.atomic(receipt(destination, device, ring), Long.toString(next).getBytes(StandardCharsets.US_ASCII));
+        outbox.writeFile(receipt(destination, device, ring), Long.toString(next).getBytes(StandardCharsets.US_ASCII));
         syncDirectory(); return count;
     }
     private static byte[] wav(byte[] pcm) {

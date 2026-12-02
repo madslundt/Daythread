@@ -13,7 +13,7 @@ from fastapi import APIRouter, HTTPException
 from starlette.concurrency import run_in_threadpool
 
 from .completeness import revision
-from .domain import stamp, utc_now
+from .domain import EvidenceChanged, stamp, utc_now
 from .inference import InferenceError
 from .summary_translation_structure import projection, rebuild, translate_structure
 from .translation import (
@@ -107,6 +107,12 @@ class SummaryTranslationStore:
             raise HTTPException(404, "Summary not found")
         sources = json.loads(evidence["payload"])["selected"]
         for source in sources:
+            if source.get("reference_type") == "recording_transcription":
+                try:
+                    self.recording_reference_text(db, source)
+                except EvidenceChanged as exc:
+                    raise HTTPException(409, "Summary evidence changed; generate it again") from exc
+                continue
             current = db.execute("SELECT * FROM audio WHERE id=?", (source["id"],)).fetchone()
             if (
                 not current or current["state"] != "done"
@@ -168,7 +174,8 @@ class SummaryTranslationStore:
                 )
             # Register legacy outputs for the same dependency cleanup as new summaries.
             db.executemany("INSERT OR IGNORE INTO summary_output_sources VALUES(?,?)",
-                           [(source["id"], item["id"]) for item in source["sources"]])
+                           [(source["id"], key) for item in source["sources"]
+                            for key in item.get("source_ids", [item["id"]])])
             result = {"language": language, "summary_version": source["summary_version"],
                       "text": text, "created_at": stamp(utc_now()), "structure": structure}
             db.execute("INSERT OR REPLACE INTO summary_translations VALUES(?,?,?,?,?)",

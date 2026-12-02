@@ -25,12 +25,9 @@ export function MonthCalendar({ day, today, onDay }: CalendarProps) {
   const tabDay = activeDay.startsWith(month) && activeDay <= today
     ? activeDay
     : day.startsWith(month) && day <= today ? day : days.find((value) => value !== null);
-  const summaries = new Set(
-    resource.data?.month === month
-      ? resource.data.days.filter((entry) => entry.has_summary).map((entry) => entry.day)
-      : [],
-  );
-  const recordings = new Set(resource.data?.days.filter((entry) => entry.has_recordings).map((entry) => entry.day));
+  const entries = resource.data?.month === month ? resource.data.days : [];
+  const summaries = new Set(entries.filter((entry) => entry.has_summary).map((entry) => entry.day));
+  const recordings = new Set(entries.filter((entry) => entry.has_recordings).map((entry) => entry.day));
   useEffect(() => {
     window.addEventListener("omi:archive-changed", resource.refresh);
     return () => window.removeEventListener("omi:archive-changed", resource.refresh);
@@ -88,7 +85,7 @@ export function MonthCalendar({ day, today, onDay }: CalendarProps) {
                 data-day={value} disabled={value > today} aria-pressed={value === day}
                 tabIndex={value === tabDay ? 0 : -1}
                 aria-current={value === today ? "date" : undefined}
-                aria-label={`${dayLabel(value, true)}${recordings.has(value) ? t(", recordings available") : ""}${summaries.has(value) ? t(", summary available") : ""}`}
+                aria-label={`${dayLabel(value, true)}${summaries.has(value) ? t(", summary available") : recordings.has(value) ? t(", recordings available") : ""}`}
                 onFocus={() => setActiveDay(value)}
                 onClick={() => onDay(value)}
                 onKeyDown={(event) => {
@@ -106,8 +103,8 @@ export function MonthCalendar({ day, today, onDay }: CalendarProps) {
                 }}>
                 <span>{Number(value.slice(-2))}</span>
                 <span className="calendar-indicators" aria-hidden="true">
-                  {recordings.has(value) ? <span className="recording-dot" /> : null}
-                  {summaries.has(value) ? <span className="summary-dot" /> : null}
+                  {summaries.has(value) ? <span className="summary-dot" />
+                    : recordings.has(value) ? <span className="recording-dot" /> : null}
                 </span>
               </button>
             ) : null}</td>

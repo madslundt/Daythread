@@ -25,6 +25,7 @@ export function inventory(){
     }else key=ts.isJsxText(node)?node.text.replace(/\s+/g,' ').trim():node.text;
     const parent=node.parent;
     let ignored=ts.isImportDeclaration(parent)||ts.isExportDeclaration(parent)||ts.isLiteralTypeNode(parent)
+      ||(ts.isCallExpression(parent)&&parent.expression.kind===ts.SyntaxKind.ImportKeyword&&parent.arguments[0]===node)
       ||(ts.isPropertyAssignment(parent)&&parent.name===node)||(ts.isPropertySignature(parent)&&parent.name===node);
     let localized=false,sourceOnly=false,moduleConstant=false,current=node,attributeResolved=false,functionBoundary=false;
     const ancestry=[];

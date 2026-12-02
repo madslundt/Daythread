@@ -76,6 +76,7 @@
 		9D6CE881718BDFE5654C5ABB /* DayTimelineView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0B09DE39FEB3A84C40D4CE1 /* DayTimelineView.swift */; };
 		9DD1F0E0FD40955BFC680F28 /* ShareViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = BADB19E52FE217BF3AF994B8 /* ShareViewController.swift */; };
 		A21C650FAB5B936E33F0A6B7 /* ChatConversationContent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 21FA3B2FB92CAABE195C52F6 /* ChatConversationContent.swift */; };
+		98B3E2008A3210F0AFBF28CA /* ChatRecordingSources.swift in Sources */ = {isa = PBXBuildFile; fileRef = 98B3E2008A3210F0AFBF28CB /* ChatRecordingSources.swift */; };
 		A6AB75ADE8A4F593CC1B638A /* ConversationTagsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7666F0FAF1233BBAA2B88E41 /* ConversationTagsView.swift */; };
 		A7FDEC49086B665391472D49 /* PhoneRecordingSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = F26052510BCFA46A84F81952 /* PhoneRecordingSection.swift */; };
 		A84A20C37024337826488DA0 /* ShareImportTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 56D621C4FA2ABC2AFC5FC0AA /* ShareImportTransport.swift */; };
@@ -158,6 +159,7 @@
 		1E2ADF1FD7DEBAEDE16729A5 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		1FA4E18BEE78514C8C6394DF /* ShareImportOptions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareImportOptions.swift; sourceTree = "<group>"; };
 		21FA3B2FB92CAABE195C52F6 /* ChatConversationContent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatConversationContent.swift; sourceTree = "<group>"; };
+		98B3E2008A3210F0AFBF28CB /* ChatRecordingSources.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatRecordingSources.swift; sourceTree = "<group>"; };
 		24113F3A6DB1CAC0407BD919 /* RecordingImportTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingImportTransport.swift; sourceTree = "<group>"; };
 		2721B9908BFBD82A5D7663D7 /* DaythreadApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DaythreadApp.swift; sourceTree = "<group>"; };
 		28C67481369BFF01BF614F76 /* Daythread.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Daythread.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -314,6 +316,7 @@
 				5A82960A00C9E3C26E1C6F5B /* CalendarPrepSection.swift */,
 				096573541F1197E4105E64B8 /* CaptureView.swift */,
 				21FA3B2FB92CAABE195C52F6 /* ChatConversationContent.swift */,
+				98B3E2008A3210F0AFBF28CB /* ChatRecordingSources.swift */,
 				A072FEC91A894927A71AE311 /* ChatMessageTextActions.swift */,
 				A072FEC91A894927A71AE307 /* ChatConversations.swift */,
 				8BBC405B79DAB5B0FE042AB3 /* ChatView.swift */,
@@ -572,6 +575,7 @@
 				5AD5A69396991DAE83F3E330 /* CalendarPrepSection.swift in Sources */,
 				3E52E409C4C00667C688F3AC /* CaptureView.swift in Sources */,
 				A21C650FAB5B936E33F0A6B7 /* ChatConversationContent.swift in Sources */,
+				98B3E2008A3210F0AFBF28CA /* ChatRecordingSources.swift in Sources */,
 				A072FEC91A894927A71AE310 /* ChatMessageTextActions.swift in Sources */,
 				A072FEC91A894927A71AE306 /* ChatConversations.swift in Sources */,
 				42EC0B6977B04BB5AA69E158 /* ChatView.swift in Sources */,

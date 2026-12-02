@@ -204,6 +204,24 @@ final class DurableStoreTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: store.file(audio, extension: "wav").path))
         XCTAssertEqual(store.items.map(\.id), [event])
     }
+    func testPrunedMetadataKeepsHistoryWithoutRewritingTheIndexOnLaterSegments() throws {
+        let directory = try folder()
+        let store = try DurableStore(directory: directory)
+        let event = try store.event(deviceID: "pendant", at: .distantPast, action: .mark)
+        try store.acknowledge(event)
+        let reopened = try DurableStore(directory: directory)
+        try reopened.pruneAcknowledged(before: Date())
+        XCTAssertFalse(FileManager.default.fileExists(atPath: reopened.file(event, extension: "json").path))
+        let nextLaunch = try DurableStore(directory: directory)
+        let index = directory.appendingPathComponent("index.json")
+        func indexFileID() throws -> NSNumber {
+            try XCTUnwrap(FileManager.default.attributesOfItem(atPath: index.path)[.systemFileNumber] as? NSNumber)
+        }
+        let existingFile = try indexFileID()
+        try nextLaunch.pruneAcknowledged(before: Date())
+        XCTAssertEqual(try indexFileID(), existingFile)
+        XCTAssertEqual(nextLaunch.items.map(\.id), [event])
+    }
     func testLocalRewindPreservesMissingTimeAsSilence() throws {
         let store = try DurableStore(directory: folder())
         let start = Date(timeIntervalSince1970: 1000)

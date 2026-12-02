@@ -32,7 +32,8 @@ def conversation(key="upstream-id"):
 
 
 @pytest.fixture
-def connected(tmp_path):
+def connected(tmp_path, monkeypatch):
+    monkeypatch.setattr("omi_local.archive_store.utc_now", lambda: AT + timedelta(days=1))
     settings = Settings(data_dir=tmp_path, worker_enabled=False, omi_api_key=KEY, _env_file=None)
     with TestClient(create_app(settings)) as client:
         remotes = []

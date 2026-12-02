@@ -9,6 +9,5 @@ import "./theme.css";
 import "./chat.css";
 
 initializeTheme();
-initializeLanguage();
 initializeNavigation();
-createRoot(document.getElementById("root")!).render(<App />);
+void initializeLanguage().then(() => createRoot(document.getElementById("root")!).render(<App />));

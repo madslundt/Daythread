@@ -24,6 +24,7 @@ struct RecapContentView: View {
     var requestedTopic: RecapTopicRequest? = nil
     var onTopicOpened: ((String) -> Void)? = nil
     var todayView = false
+    var topicsAnchor: String? = nil
     @State private var openedRequestID: UUID?
     @State private var scrolledRequestID: UUID?
     @State private var query = ""
@@ -47,9 +48,9 @@ struct RecapContentView: View {
             }
             if !effectiveFilters.isFiltered && !recap["summary"].text.isEmpty {
                 SummaryTranslationView(output: recap, translationIsCompatible: { translatedMapping($0) != nil }, onContentLanguageChange: onContentLanguageChange, renderedContent: { translation, showing in
-                    topicList(translation: translation, showingTranslation: showing)
+                    readingContent(translation: translation, showingTranslation: showing)
                 })
-            } else { topicList(translation: nil, showingTranslation: false) }
+            } else { readingContent(translation: nil, showingTranslation: false) }
             if !effectiveFilters.isFiltered && !todayView {
                 NavigationLink { ChatView(initialScope: .day(day)) } label: {
                     Label(L10n.text("Ask about this day"), systemImage: "bubble.left.and.bubble.right")
@@ -67,6 +68,23 @@ struct RecapContentView: View {
                 scrolledRequestID = request.id
                 onTopicOpened?(id)
             }
+    }
+
+    @ViewBuilder private func readingContent(translation: JSONValue?, showingTranslation: Bool) -> some View {
+        if todayView {
+            let summary = showingTranslation ? translation?["text"].text ?? recap["summary"].text : recap["summary"].text
+            if !summary.isEmpty {
+                ChatMarkdownText(content: RecapPresentation.readingText(summary))
+                    .environment(\.openURL, OpenURLAction { _ in .discarded })
+            }
+            if let topicsAnchor {
+                Text(L10n.text("Topics")).font(.headline).accessibilityAddTraits(.isHeader)
+                    .id(topicsAnchor)
+                topicList(translation: translation, showingTranslation: showingTranslation)
+            }
+        } else {
+            topicList(translation: translation, showingTranslation: showingTranslation)
+        }
     }
 
     private func topicList(translation: JSONValue?, showingTranslation: Bool) -> RecapTopicsContent {
@@ -241,7 +259,9 @@ private struct RecapTopicsContent: View {
             if !showingEntryTopics && !followUps.isEmpty {
                 DisclosureGroup(L10n.text("Follow-ups mentioned in the recap"), isExpanded: $showingFollowUps) {
                     ForEach(Array(followUps.enumerated()), id: \.offset) { _, group in Text(.init(group.text)).textSelection(.enabled) }
-                    Text(L10n.text("Review and manage these in the overview below.")).font(.caption).foregroundStyle(.secondary)
+                    if !todayView {
+                        Text(L10n.text("Review and manage these in the overview below.")).font(.caption).foregroundStyle(.secondary)
+                    }
                 }
             }
         }
@@ -274,8 +294,6 @@ struct RecapDisclosureStyle: DisclosureGroupStyle {
 struct DayRecapOverview: View {
     let day: String
     let onTopic: (String) -> Void
-    var introduction = ""
-    var hasDetailedRecap = false
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var phase
     @Environment(\.locale) private var interfaceLocale
@@ -301,9 +319,7 @@ struct DayRecapOverview: View {
                     Text(L10n.text("New recordings are available. Generate again to include them."))
                         .font(.caption).foregroundStyle(Theme.accent)
                 }
-            } else if !introduction.isEmpty {
-                overviewText(RecapPresentation.readingText(introduction))
-            } else if overview != .null && !hasDetailedRecap {
+            } else if overview != .null {
                 Text(L10n.text("No day summary yet")).font(.subheadline).foregroundStyle(.secondary)
             }
             ErrorNote(message: error)

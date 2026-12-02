@@ -4,17 +4,22 @@ import OmiCore
 /// The date control for Today. Expanding it keeps date selection in context with the day view.
 struct DayCalendarPicker: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.scenePhase) private var scenePhase
     @Binding var selectedDate: Date?
     @State private var expanded = false
     @State private var month = Date()
     @State private var days: [String: CalendarDay] = [:]
+    @State private var loadedScope: [String]?
     @State private var loading = false
     @State private var error: String?
     @State private var requestID = UUID()
+    @State private var retry = UUID()
 
     private var diary: DiaryCalendar { DiaryCalendar(timeZone: TimeZone(identifier: model.serverTimeZoneIdentifier ?? "") ?? .current) }
     private var visibleDate: Date { selectedDate ?? model.now }
-    private var calendarKey: String { model.archiveIdentity + model.archiveRevision + diary.monthKey(month) + diary.calendar.timeZone.identifier }
+    private var monthKey: String { diary.monthKey(month) }
+    private var scope: [String] { [model.archiveIdentity, model.archiveRevision, diary.calendar.timeZone.identifier, monthKey] }
+    private var currentDays: [String: CalendarDay] { loadedScope == scope ? days : [:] }
 
     @Environment(\.locale) private var interfaceLocale
     var body: some View {
@@ -38,29 +43,41 @@ struct DayCalendarPicker: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("day.datePicker")
             .accessibilityHint(L10n.text("Tap to choose a date"))
+            .accessibilityValue(expanded ? L10n.text("Expanded") : L10n.text("Collapsed"))
 
             if expanded {
-                MonthCalendar(diary: diary, month: $month, day: visibleDate, today: model.now, days: days) { date in
+                MonthCalendar(diary: diary, month: $month, day: visibleDate, today: model.now, days: currentDays) { date in
                     selectedDate = diary.dayKey(date) == diary.dayKey(model.now) ? nil : date
                     withAnimation(.easeInOut(duration: 0.2)) { expanded = false }
                 }
-                HStack(spacing: 6) {
-                    Circle().fill(Theme.accent).frame(width: 6, height: 6)
-                    Text(L10n.text("Saved recap")).font(.caption).foregroundStyle(.secondary)
+                HStack(alignment: .top, spacing: 8) {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 12) { legend }
+                        VStack(alignment: .leading, spacing: 6) { legend }
+                    }
                     Spacer()
-                    if loading { ProgressView().accessibilityLabel(L10n.text("Loading saved recap dates")) }
                     if selectedDate != nil {
                         Button(L10n.text("Today")) { selectedDate = nil; month = diary.monthStart(model.now) }
                             .font(.caption.weight(.medium)).buttonStyle(.borderless).accessibilityIdentifier("day.goToToday")
                     }
                 }
                 ErrorNote(message: error)
-                if error != nil { Button(L10n.text("Retry calendar")) { Task { await loadCalendar() } }.font(.caption) }
+                if error != nil {
+                    Button(L10n.text("Retry calendar")) { retry = UUID() }.font(.caption).buttonStyle(.borderless)
+                } else if loading && loadedScope != scope {
+                    ProgressView(L10n.text("Checking archive…")).font(.caption)
+                } else if loadedScope == scope && currentDays.isEmpty {
+                    Text(L10n.text("No recordings or recaps this month.")).font(.caption).foregroundStyle(.secondary)
+                }
                 Text(L10n.text("Dates in \(diary.calendar.timeZone.identifier)")).font(.caption2).foregroundStyle(.tertiary)
             }
         }
-        .task(id: expanded ? calendarKey : "") {
-            if expanded { await loadCalendar() }
+        .task(id: expanded && scenePhase == .active ? scope + [retry.uuidString] : []) {
+            guard expanded, scenePhase == .active else { return }
+            while !Task.isCancelled {
+                await loadCalendar()
+                do { try await Task.sleep(for: .seconds(30)) } catch { return }
+            }
         }
         .onChange(of: selectedDate) { _, value in
             guard let value else { return }
@@ -68,40 +85,62 @@ struct DayCalendarPicker: View {
         }
         .onChange(of: model.serverTimeZoneIdentifier) { _, _ in
             month = diary.monthStart(visibleDate)
-            days = [:]
         }
     }
 
+    @ViewBuilder private var legend: some View {
+        Label { Text(CalendarDay.recordings.title) } icon: { CalendarDay.recordings.dot }
+            .font(.caption).foregroundStyle(.secondary)
+        Label { Text(CalendarDay.summary.title) } icon: { CalendarDay.summary.dot }
+            .font(.caption).foregroundStyle(.secondary)
+    }
+
     private func loadCalendar() async {
-        let key = calendarKey
-        let requestedMonth = diary.monthKey(month)
+        let requestedScope = scope
+        let requestedMonth = monthKey
         let token = UUID()
         requestID = token
         loading = true
         error = nil
         defer { if requestID == token { loading = false } }
         do {
-            let response = try await model.client().request("v1/calendar", query: ["month": requestedMonth])
-            guard !Task.isCancelled, requestID == token, calendarKey == key else { return }
-            guard response["month"].text == requestedMonth, case .array = response["days"] else {
-                throw BackendFailure(message: L10n.text("The calendar response was invalid."))
-            }
-            days = [:]
-            for value in response["days"].array {
-                let entry = CalendarDay(value)
-                if entry.day.hasPrefix(requestedMonth + "-"), diary.date(for: entry.day) != nil { days[entry.day] = entry }
-            }
+            let response = try await model.client().request("v1/calendar", query: ["month": requestedMonth, "archive": "true"])
+            guard !Task.isCancelled, requestID == token, scope == requestedScope else { return }
+            days = try CalendarDay.month(response, requestedMonth: requestedMonth, diary: diary)
+            loadedScope = requestedScope
         } catch {
-            if !Task.isCancelled, requestID == token, calendarKey == key { self.error = L10n.error(error) }
+            if !Task.isCancelled, requestID == token, scope == requestedScope { self.error = L10n.error(error) }
         }
     }
 }
 
-private struct CalendarDay {
-    let metadata: JSONValue
-    init(_ metadata: JSONValue) { self.metadata = metadata }
-    var day: String { metadata["day"].text }
-    var hasSummary: Bool { metadata["has_summary"] == .bool(true) }
+enum CalendarDay: Equatable {
+    case recordings, summary
+
+    var title: String {
+        self == .summary ? L10n.text("Saved summary") : L10n.text("Recordings")
+    }
+
+    var accessibilitySuffix: String {
+        self == .summary ? L10n.text(", saved summary") : L10n.text(", recordings available")
+    }
+
+    var dot: some View {
+        Circle().fill(self == .summary ? Theme.accent : Theme.sage)
+            .frame(width: 6, height: 6).accessibilityHidden(true)
+    }
+
+    static func month(_ response: JSONValue, requestedMonth: String, diary: DiaryCalendar) throws -> [String: Self] {
+        guard response["month"].text == requestedMonth, case .array(let values) = response["days"] else {
+            throw BackendFailure(message: L10n.text("The calendar response was invalid."))
+        }
+        return values.reduce(into: [:]) { days, value in
+            let day = value["day"].text
+            guard day.hasPrefix(requestedMonth + "-"), diary.date(for: day) != nil else { return }
+            if value["has_summary"] == .bool(true) { days[day] = .summary }
+            else if value["has_recordings"] == .bool(true), days[day] != .summary { days[day] = .recordings }
+        }
+    }
 }
 
 private struct MonthCalendar: View {
@@ -147,19 +186,22 @@ private struct MonthCalendar: View {
         let key = diary.dayKey(date)
         let selected = key == diary.dayKey(day)
         let future = key > todayKey
-        let summary = days[key]?.hasSummary == true
         return Button { select(date) } label: {
             VStack(spacing: 4) {
-                Text("\(diary.calendar.component(.day, from: date))").font(.body.monospacedDigit()).fontWeight(key == todayKey ? .bold : .regular)
-                Circle().fill(summary ? (selected ? Theme.onAccent : Theme.accent) : Color.clear).frame(width: 5, height: 5)
+                Text("\(diary.calendar.component(.day, from: date))").font(.body.monospacedDigit())
+                    .fontWeight(selected || key == todayKey ? .bold : .regular)
+                Color.clear.frame(width: 6, height: 6)
+                    .overlay { if let entry = days[key] { entry.dot } }
+                    .accessibilityHidden(true)
             }
             .frame(maxWidth: .infinity, minHeight: 44)
-            .foregroundStyle(selected ? Theme.onAccent : future ? Color.secondary.opacity(0.45) : Color.primary)
-            .background(selected ? Theme.accent : Color.clear, in: RoundedRectangle(cornerRadius: 10))
-            .overlay { if key == todayKey && !selected { RoundedRectangle(cornerRadius: 10).stroke(Theme.accent, lineWidth: 1) } }
+            .foregroundStyle(future ? Color.secondary.opacity(0.45) : Color.primary)
+            .background(selected ? Theme.accent.opacity(0.14) : Color.clear, in: RoundedRectangle(cornerRadius: 10))
+            .overlay { if key == todayKey || selected { RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.accent, lineWidth: 1) } }
             .contentShape(Rectangle())
         }.buttonStyle(.plain).disabled(future)
-            .accessibilityLabel(diary.label(date, template: "EEEE d MMMM yyyy") + (key == todayKey ? L10n.text(", today") : "") + (summary ? L10n.text(", saved summary") : ""))
+            .accessibilityLabel(dayLabel(date, key: key))
+            .accessibilityIdentifier("calendar.day.\(key)")
             .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
@@ -168,10 +210,20 @@ private struct MonthCalendar: View {
         return Button { select(date) } label: {
             VStack(alignment: .leading, spacing: 4) {
                 Text(diary.label(date, template: "EEEE d MMMM"))
-                if days[key]?.hasSummary == true { Label(L10n.text("Saved summary"), systemImage: "circle.fill").font(.caption) }
+                if let entry = days[key] {
+                    Label { Text(entry.title) } icon: { entry.dot }.font(.caption)
+                }
             }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).padding(8)
                 .background(key == diary.dayKey(day) ? Theme.accent.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 10))
         }.buttonStyle(.plain).disabled(key > todayKey)
+            .accessibilityLabel(dayLabel(date, key: key))
+            .accessibilityIdentifier("calendar.day.\(key)")
             .accessibilityAddTraits(key == diary.dayKey(day) ? .isSelected : [])
+    }
+
+    private func dayLabel(_ date: Date, key: String) -> String {
+        diary.label(date, template: "EEEE d MMMM yyyy")
+            + (key == todayKey ? L10n.text(", today") : "")
+            + (days[key]?.accessibilitySuffix ?? "")
     }
 }

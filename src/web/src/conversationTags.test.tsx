@@ -12,8 +12,8 @@ describe("manual conversation tags", () => {
     expect(html).toContain("No tags yet");
   });
 
-  it("keeps user-authored tag names literal and escapes markup", () => {
-    setLanguagePreference("da");
+  it("keeps user-authored tag names literal and escapes markup", async () => {
+    await setLanguagePreference("da");
     const html = renderToStaticMarkup(<ConversationTags sourceID="source-1" tags={[
       { id: "a", name: "Home" }, { id: "b", name: "<script>alert(1)</script>" },
     ]} />);

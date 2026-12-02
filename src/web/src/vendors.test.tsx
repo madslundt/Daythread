@@ -99,8 +99,8 @@ describe("vendor capabilities and provenance", () => {
 });
 
 describe("localized vendor catalog and server messages", () => {
-  it("translates server-supplied setup instructions and descriptive brand labels", () => {
-    setLanguagePreference("da");
+  it("translates server-supplied setup instructions and descriptive brand labels", async () => {
+    await setLanguagePreference("da");
     const html = renderToStaticMarkup(<VendorConnection vendor={{ ...plaud,
       import_instructions: "Export audio or a transcript (SRT or TXT) from Plaud, then import it here.",
     }} expanded profileSelected onSaved={vi.fn()} onConfigure={vi.fn()} />);
@@ -112,8 +112,8 @@ describe("localized vendor catalog and server messages", () => {
     }]} />);
     expect(options).toContain('value="zoom">Zoom-optagere');
   });
-  it("translates shared credential diagnostics without changing the vendor’s name", () => {
-    setLanguagePreference("da");
+  it("translates shared credential diagnostics without changing the vendor’s name", async () => {
+    await setLanguagePreference("da");
     expect(t("Save your Pocket API key in server settings to enable import"))
       .toBe("Gem din Pocket-API-nøgle i serverindstillingerne for at aktivere import");
     expect(t("Pocket rejected the API key; check its read permission"))

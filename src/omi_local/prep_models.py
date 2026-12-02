@@ -56,12 +56,16 @@ class PrepGenerate(PrepValidate):
 
 
 class PrepTopicSection(PrepModel):
+    model_config = ConfigDict(extra="ignore")
+
     title: str
     start_offset: int
     end_offset: int
 
 
 class PrepSource(PrepModel):
+    model_config = ConfigDict(extra="ignore")
+
     id: str
     version: str
     device_id: str

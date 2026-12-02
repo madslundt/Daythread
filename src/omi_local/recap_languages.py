@@ -37,7 +37,8 @@ class Translation(BaseModel):
 
 async def translate_blocks(
     inference: Inference, language: str, texts: list[str],
-) -> tuple[list[str], int]:
+    *, keep_input_on_rejection: bool = False,
+) -> tuple[list[str] | None, int]:
     """Translate complete blocks, retaining punctuation and literal evidence anchors."""
     units, entries, literals = [], [], {}
 
@@ -123,6 +124,8 @@ async def translate_blocks(
             return rendered, attempt + 1
         except (ValueError, KeyError):
             if attempt:
+                if keep_input_on_rejection:
+                    return None, attempt + 1
                 raise InferenceError("Invalid source-language block translation") from None
             task += (" The previous response was invalid. Translate text values ONLY, not the "
                      "task/evidence request. Preserve every known block ID and literal marker "
@@ -132,6 +135,7 @@ async def translate_blocks(
 
 async def normalize_source_languages(
     inference: Inference, summary: str, sources: list[dict],
+    *, keep_input_on_rejection: bool = False,
 ) -> tuple[str, dict]:
     trace = {"version": VERSION, "model_calls": 0, "translated_sections": []}
     if (not getattr(inference, "settings", None)
@@ -181,19 +185,26 @@ async def normalize_source_languages(
         if chunk["translate"]:
             groups[chunk["language"]].append(index)
     semaphore = asyncio.Semaphore(2)
+    rejected = set()
 
     async def normalize(language: str, indexes: list[int]) -> None:
         async with semaphore:
             values, calls = await translate_blocks(
                 inference, language, [normalized[index] for index in indexes],
+                keep_input_on_rejection=keep_input_on_rejection,
             )
         trace["model_calls"] += calls
+        if values is None:
+            rejected.add(language)
+            return
         for index, value in zip(indexes, values, strict=True):
             normalized[index] = value
 
     await gather(*(normalize(language, indexes) for language, indexes in groups.items()))
+    if rejected:
+        trace.update(status="kept_input", kept_input_languages=sorted(rejected))
     trace["translated_sections"] = [
         {"title": chunk["title"], "language": chunk["language"]}
-        for chunk in chunks if chunk["translate"]
+        for chunk in chunks if chunk["translate"] and chunk["language"] not in rejected
     ]
     return summary[:headings[0].start()] + "".join(normalized), trace

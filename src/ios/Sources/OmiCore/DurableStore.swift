@@ -10,6 +10,7 @@ public final class DurableStore {
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
     private var usedBytes: Int64 = 0
+    private var pendingPrune: [UUID: OutboxItem] = [:]
     private var source: FileHandle?
     private var currentID: UUID?
     private var pcm = Data()
@@ -35,11 +36,16 @@ public final class DurableStore {
             guard files.isEmpty else { throw CaptureError.corruptedStore }
             items = []
         }
+        var payloadIDs = Set<UUID>()
         for file in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.fileSizeKey]) {
+            if let id = UUID(uuidString: file.deletingPathExtension().lastPathComponent) { payloadIDs.insert(id) }
             usedBytes += Int64(try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
             #if os(iOS)
             try FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: file.path)
             #endif
+        }
+        for item in items where item.acknowledged && (item.kind == .audio || payloadIDs.contains(item.id)) {
+            pendingPrune[item.id] = item
         }
         try recover()
     }
@@ -101,6 +107,7 @@ public final class DurableStore {
         let url = file(item.id, extension: item.kind == .audio ? "wav" : "json")
         if item.kind != .audio && !FileManager.default.fileExists(atPath: url.path) {
             try write(metadata(item), to: url)
+            if item.acknowledged { pendingPrune[item.id] = item }
         }
         return url
     }
@@ -381,7 +388,9 @@ public final class DurableStore {
     }
     public func acknowledge(_ id: UUID) throws {
         guard let index = items.firstIndex(where: { $0.id == id }) else { return }
+        guard !items[index].acknowledged else { return }
         var updated = items; updated[index].acknowledged = true; updated[index].error = nil; try commit(updated)
+        pendingPrune[id] = updated[index]
     }
     public func failed(_ id: UUID, message: String) throws {
         guard let index = items.firstIndex(where: { $0.id == id }) else { return }
@@ -399,7 +408,8 @@ public final class DurableStore {
         var updated = items; updated[index].retryAt = .distantPast; try commit(updated)
     }
     public func pruneAcknowledged(before date: Date) throws {
-        let expired = items.filter { $0.acknowledged && ($0.endedAt ?? $0.capturedAt) < date }
+        let expired = pendingPrune.values.filter { ($0.endedAt ?? $0.capturedAt) < date }
+        guard !expired.isEmpty else { return }
         for item in expired {
             for ext in ["wav", "frames", "json", "ring"] {
                 let url = file(item.id, extension: ext)
@@ -411,7 +421,8 @@ public final class DurableStore {
         }
         let ids = Set(expired.filter { $0.kind == .audio }.map(\.id))
         // Keep tiny event/gap records for local replay and cooldown across restarts.
-        items.removeAll { ids.contains($0.id) }; try save()
+        if !ids.isEmpty { try commit(items.filter { !ids.contains($0.id) }) }
+        for item in expired { pendingPrune.removeValue(forKey: item.id) }
     }
     private func recover() throws {
         for item in items where item.kind != .audio && !item.acknowledged {

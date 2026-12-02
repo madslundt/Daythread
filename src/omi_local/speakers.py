@@ -7,6 +7,7 @@ import json
 import wave
 from bisect import bisect_right
 from datetime import datetime
+from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
@@ -91,6 +92,46 @@ def slice_pcm(row: dict, start: float, end: float, read_audio=None) -> bytes:
         raise HTTPException(409, "Original audio is missing or incomplete") from exc
 
 
+class SpeakerSources:
+    """Index source membership for scope lookups within one archive snapshot."""
+
+    def __init__(self, snapshot, timeline, now, groups=None):
+        self.snapshot = snapshot
+        self.timeline = timeline
+        self.now = now
+        self.groups = groups
+
+    @cached_property
+    def by_id(self):
+        return {row["id"]: row for row in self.snapshot["rows"]}
+
+    @cached_property
+    def file_by_source(self):
+        # A filename can be reused. Only contiguous chunks belong to the same upload.
+        last_file, by_source = {}, {}
+        for row in self.snapshot["rows"]:
+            if row["source_kind"] != "manual_upload":
+                continue
+            key = row["device_id"], row["source_id"]
+            parts = last_file.get(key)
+            if not parts or parts[-1]["ended_at"] != row["started_at"]:
+                parts = last_file[key] = []
+            parts.append(row)
+            by_source[row["id"]] = parts
+        return by_source
+
+    @cached_property
+    def group_by_source(self):
+        groups = self.groups
+        if groups is None:
+            groups = conversations(self.snapshot, self.now, 5 * 60, timeline=self.timeline)
+        by_source = {}
+        for group in groups:
+            for row in group.sources:
+                by_source.setdefault(row["id"], group)
+        return by_source
+
+
 class Speakers:
     def __init__(self, memory: Memory):
         self.memory = memory
@@ -98,14 +139,15 @@ class Speakers:
 
     def resolve(
         self, kind: Kind, key: str, db, snapshot: dict | None = None,
-        groups=None, timeline: dict | None = None,
+        groups=None, timeline: dict | None = None, index: SpeakerSources | None = None,
     ) -> dict:
         snapshot = snapshot or self.memory.store.recap_snapshot(db)
         rows = snapshot["rows"]
-        source = next((r for r in rows if r["id"] == key), None) if kind == "source" else None
+        timeline = timeline if timeline is not None else meeting_timeline(snapshot, utc_now())
+        index = index or SpeakerSources(snapshot, timeline, utc_now(), groups)
+        source = index.by_id.get(key) if kind == "source" else None
         if kind == "source" and source is None:
             raise HTTPException(404, "Recording not found")
-        timeline = timeline if timeline is not None else meeting_timeline(snapshot, utc_now())
         meetings = timeline["meetings"]
         if kind == "source":
             # Explicit file membership takes precedence over a simultaneous live hint.
@@ -127,25 +169,11 @@ class Speakers:
             rows = [r for r in rows if r["started_at"] < right and r["ended_at"] > left
                     and ("source_ids" not in meeting or contains_source(meeting, r))]
         elif source["source_kind"] == "manual_upload":
-            # A browser upload is split into contiguous chunks with the original filename.
-            candidates = [r for r in rows if r["source_kind"] == "manual_upload"
-                          and (r["device_id"], r["source_id"]) ==
-                          (source["device_id"], source["source_id"])]
-            rows = [source]
-            for row in reversed(candidates[:candidates.index(source)]):
-                if row["ended_at"] != rows[0]["started_at"]:
-                    break
-                rows.insert(0, row)
-            for row in candidates[candidates.index(source) + 1:]:
-                if row["started_at"] != rows[-1]["ended_at"]:
-                    break
-                rows.append(row)
+            rows = index.file_by_source[key]
             key = rows[0]["id"]
             left, right = rows[0]["started_at"], rows[-1]["ended_at"]
         else:
-            if groups is None:
-                groups = conversations(snapshot, utc_now(), 5 * 60, timeline=timeline)
-            group = next((g for g in groups if any(r["id"] == key for r in g.sources)), None)
+            group = index.group_by_source.get(key)
             rows = group.sources if group else [source]
             key = rows[0]["id"]
             left, right = rows[0]["started_at"], rows[-1]["ended_at"]
@@ -161,8 +189,7 @@ class Speakers:
                         f"SELECT id,text,segments FROM audio WHERE id IN ({marks})", batch
                     )
                 )
-            for row in rows:
-                row.update(source_data.get(row["id"], {}))
+            rows = [row | source_data.get(row["id"], {}) for row in rows]
         return {"scope": {"kind": kind, "id": key}, "key": f"{kind}:{key}",
                 "rows": rows, "bounds": [left, right]}
 

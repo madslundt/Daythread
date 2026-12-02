@@ -31,6 +31,7 @@ from .location_zones import LocationZoneStore, contains
 from .locations import CaptureLocation
 from .notification_store import SCHEMA as NOTIFICATION_SCHEMA
 from .notification_store import NotificationStore
+from .overview_sources import migrate_overview_dependencies
 from .processing_progress import SCHEMA as PROCESSING_PROGRESS_SCHEMA
 from .processing_progress import ProcessingProgressStore
 from .recap_store import SCHEMA as RECAP_SCHEMA
@@ -70,6 +71,7 @@ CREATE TABLE IF NOT EXISTS audio (
  retry_at TEXT NOT NULL DEFAULT '', error TEXT, text TEXT
 );
 CREATE INDEX IF NOT EXISTS audio_time ON audio(started_at, ended_at);
+CREATE INDEX IF NOT EXISTS audio_device_time ON audio(device_id, started_at);
 CREATE VIRTUAL TABLE IF NOT EXISTS transcript_search USING fts5(id UNINDEXED, text);
 CREATE TABLE IF NOT EXISTS events (
  event_id TEXT PRIMARY KEY, device_id TEXT NOT NULL, occurred_at TEXT NOT NULL,
@@ -233,6 +235,7 @@ class Store(
             db.executescript(SOURCE_MATCHING_SCHEMA)
             db.executescript(RECORDING_UPLOADS_SCHEMA)
             db.executescript(RECORDING_TRANSCRIPTION_SCHEMA)
+            migrate_overview_dependencies(self, db)
             db.executescript(VENDOR_IMPORT_SCHEMA)
             db.executescript(SOURCE_EVIDENCE_SCHEMA)
             db.execute(
@@ -310,6 +313,7 @@ class Store(
             raise ValueError("SQLite migration requires a PostgreSQL destination")
         with sqlite3.connect(path) as source, self.connect() as target:
             target.import_sqlite(source)
+            migrate_overview_dependencies(self, target)
 
     def ingest(
         self, audio_id: UUID, device: str, start: datetime, data: bytes, duration: float,
@@ -723,10 +727,12 @@ class Store(
                 ).fetchall()
             ]
 
-    def diary(self, day: str) -> dict | None:
-        with self.connect() as db:
-            row = db.execute("SELECT * FROM diary WHERE day=?", (day,)).fetchone()
-            return dict(row) if row else None
+    def diary(self, day: str, db=None) -> dict | None:
+        if db is None:
+            with self.connect() as connection:
+                return self.diary(day, connection)
+        row = db.execute("SELECT * FROM diary WHERE day=?", (day,)).fetchone()
+        return dict(row) if row else None
 
     def summary_days(self, start: date, end: date) -> list[str]:
         with self.connect() as db:

@@ -15,6 +15,7 @@ public final class Outbox {
     public static final long BUDGET = 2_000_000_000L;
     public static final int CHUNK_BYTES = 30 * 32000;
     private final File directory;
+    private long usedBytes = -1;
     private final Set<String> openWriters = new HashSet<>();
     public Outbox(File directory) throws IOException {
         this.directory = directory;
@@ -87,9 +88,12 @@ public final class Outbox {
         return new ArrayList<>(plan.values());
     }
     public synchronized long bytes() throws IOException {
-        long size = 0;
-        for (File file : files()) size += file.length();
-        return size;
+        if (usedBytes < 0) {
+            long measured = 0;
+            for (File file : files()) measured += file.length();
+            usedBytes = measured;
+        }
+        return usedBytes;
     }
     private File[] files() throws IOException {
         File[] files = directory.listFiles();
@@ -135,7 +139,7 @@ public final class Outbox {
                 .put("cause", "incomplete_frame").put("reason", "The final pre-click audio frame was unavailable when this request was released"));
         }
         else if (kind.equals("generation")) freezeDependencies(saved, destination);
-        atomic(new File(directory, id + ".json"), saved.toString().getBytes(StandardCharsets.UTF_8));
+        writeFile(new File(directory, id + ".json"), saved.toString().getBytes(StandardCharsets.UTF_8));
         return id;
     }
     private void freezeDependencies(Json saved, Destination destination) throws IOException {
@@ -163,18 +167,18 @@ public final class Outbox {
         freezeDependencies(saved, destination);
         if (incomplete && saved.has("pending_audio_gap")) {
             Json gap = saved.getJson("pending_audio_gap"); String gapID = gap.getString("gap_id");
-            atomic(new File(directory, gapID + ".json"), manifest(gapID, "gap", destination, gap).toString().getBytes(StandardCharsets.UTF_8));
+            writeFile(new File(directory, gapID + ".json"), manifest(gapID, "gap", destination, gap).toString().getBytes(StandardCharsets.UTF_8));
         }
         saved.put("awaiting_audio", false);
-        atomic(file, saved.toString().getBytes(StandardCharsets.UTF_8));
+        writeFile(file, saved.toString().getBytes(StandardCharsets.UTF_8));
     }
     public synchronized void acknowledge(Item item, Json receipt, String responseProfile) throws IOException {
         Receipt.validate(item, receipt, responseProfile);
         // Remove the commit marker first: a crash can leave harmless orphan audio, never a missing pending file.
-        Files.delete(new File(directory, item.id + ".json").toPath());
-        Files.deleteIfExists(item.file.toPath());
-        Files.deleteIfExists(new File(directory, item.id + ".frames").toPath());
-        Files.deleteIfExists(new File(directory, item.id + ".ring").toPath());
+        deleteFile(new File(directory, item.id + ".json"), true);
+        deleteFile(item.file, false);
+        deleteFile(new File(directory, item.id + ".frames"), false);
+        deleteFile(new File(directory, item.id + ".ring"), false);
     }
     public synchronized long ringCursor(Destination destination, String device, long ring) throws IOException {
         return new RingRecoveryStore(directory).cursor(destination, device, ring);
@@ -193,6 +197,7 @@ public final class Outbox {
         return new Writer(UUID.randomUUID().toString(), destination, device, started, codec);
     }
     public synchronized int recover() throws IOException {
+        usedBytes = -1;
         int recovered = 0;
         for (File file : files()) if (file.getName().endsWith(".capture")) {
             Json saved = new Json(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8));
@@ -206,7 +211,7 @@ public final class Outbox {
                     saved.put("recovery_gap", new Json().put("gap_id", UUID.nameUUIDFromBytes((id + ":recovery").getBytes(StandardCharsets.UTF_8)).toString())
                         .put("device_id", saved.getJson("data").getString("device_id")).put("started_at", end.toString())
                         .put("ended_at", Instant.now().toString()).put("cause", "delivery_interrupted").put("reason", "Android capture ended before app restart"));
-                    atomic(file, saved.toString().getBytes(StandardCharsets.UTF_8));
+                    writeFile(file, saved.toString().getBytes(StandardCharsets.UTF_8));
                 }
                 if (!new File(directory, id + ".json").exists()) {
                     // Reuse the preallocated UUID, destination and sample duration after process death.
@@ -216,14 +221,14 @@ public final class Outbox {
             if (saved.has("recovery_gap")) {
                 Json gap = saved.getJson("recovery_gap");
                 Json queued = new Json(saved.toString()).put("id", gap.getString("gap_id")).put("kind", "gap").put("data", gap);
-                atomic(new File(directory, gap.getString("gap_id") + ".json"), queued.toString().getBytes(StandardCharsets.UTF_8));
+                writeFile(new File(directory, gap.getString("gap_id") + ".json"), queued.toString().getBytes(StandardCharsets.UTF_8));
             }
-            Files.deleteIfExists(raw.toPath()); Files.delete(file.toPath());
+            deleteFile(raw, false); deleteFile(file, true);
         }
         // A committed recording no longer has a .capture journal. Clean only unreferenced final files.
         for (File file : files()) if (file.getName().endsWith(".wav") || file.getName().endsWith(".frames")) {
             String id = file.getName().substring(0, file.getName().lastIndexOf('.'));
-            if (!new File(directory, id + ".json").exists() && !new File(directory, id + ".capture").exists()) Files.delete(file.toPath());
+            if (!new File(directory, id + ".json").exists() && !new File(directory, id + ".capture").exists()) deleteFile(file, true);
         }
         // A process restart commits the recovered decoded prefix before releasing its job.
         if (openWriters.isEmpty()) for (File file : files()) if (file.getName().endsWith(".json")) {
@@ -240,19 +245,40 @@ public final class Outbox {
         header.put("RIFF".getBytes(StandardCharsets.US_ASCII)).putInt(36 + length).put("WAVEfmt ".getBytes(StandardCharsets.US_ASCII))
             .putInt(16).putShort((short) 1).putShort((short) 1).putInt(16000).putInt(32000)
             .putShort((short) 2).putShort((short) 16).put("data".getBytes(StandardCharsets.US_ASCII)).putInt(length);
-        File temporary = new File(directory, id + ".wav.tmp");
-        try (FileOutputStream output = new FileOutputStream(temporary); FileInputStream input = new FileInputStream(raw)) {
-            output.write(header.array()); output.write(Streams.read(input, length)); output.getFD().sync();
+        try (FileInputStream input = new FileInputStream(raw)) {
+            replaceFile(new File(directory, id + ".wav"), output -> {
+                output.write(header.array());
+                output.write(Streams.read(input, length));
+            });
         }
-        move(temporary, new File(directory, id + ".wav"));
         Json data = saved.getJson("data");
         data.put("ended_at", Instant.parse(data.getString("started_at")).plusNanos(length / 2L * 62500).toString());
-        atomic(new File(directory, id + ".json"), saved.put("kind", "audio").toString().getBytes(StandardCharsets.UTF_8));
+        writeFile(new File(directory, id + ".json"), saved.put("kind", "audio").toString().getBytes(StandardCharsets.UTF_8));
     }
-    public static void atomic(File target, byte[] bytes) throws IOException {
+    private interface FileBody { void write(FileOutputStream stream) throws IOException; }
+
+    /** Caller holds the outbox lock, including the ring copier. Account for replacements and partial writes. */
+    private void replaceFile(File target, FileBody body) throws IOException {
         File temporary = new File(target.getParentFile(), target.getName() + ".tmp");
-        try (FileOutputStream output = new FileOutputStream(temporary)) { output.write(bytes); output.getFD().sync(); }
-        move(temporary, target);
+        long before = target.length() + temporary.length();
+        try {
+            try (FileOutputStream output = new FileOutputStream(temporary)) {
+                body.write(output);
+                output.getFD().sync();
+            }
+            move(temporary, target);
+        } finally {
+            if (usedBytes >= 0) usedBytes += target.length() + temporary.length() - before;
+        }
+    }
+    void writeFile(File target, byte[] bytes) throws IOException {
+        replaceFile(target, output -> output.write(bytes));
+    }
+    private void deleteFile(File file, boolean required) throws IOException {
+        long size = file.length();
+        if (required) Files.delete(file.toPath());
+        else if (!Files.deleteIfExists(file.toPath())) return;
+        if (usedBytes >= 0) usedBytes -= size;
     }
     private static void move(File source, File target) throws IOException {
         Files.move(source.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
@@ -268,7 +294,7 @@ public final class Outbox {
             this.id = id; raw = new File(directory, id + ".pcm");
             saved = manifest(id, "audio", destination, new Json().put("device_id", device).put("started_at", started.toString()));
             if (codec != null) saved.getJson("data").put("codec_id", codec);
-            atomic(new File(directory, id + ".capture"), saved.toString().getBytes(StandardCharsets.UTF_8));
+            writeFile(new File(directory, id + ".capture"), saved.toString().getBytes(StandardCharsets.UTF_8));
             output = new FileOutputStream(raw); originals = new FileOutputStream(new File(directory, id + ".frames"));
             openWriters.add(id);
         }
@@ -278,11 +304,19 @@ public final class Outbox {
             synchronized (Outbox.this) {
                 if (closed || count % 2 != 0 || count > remaining()) throw new IOException("Invalid capture write");
                 if (length + count - synced >= 32000) checkSpace(count + (original == null ? 0 : original.length + 4L));
-                if (original != null) {
-                    originals.write(ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(original.length).array());
-                    originals.write(original);
+                try {
+                    if (original != null) {
+                        originals.write(ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(original.length).array());
+                        originals.write(original);
+                    }
+                    output.write(bytes, offset, count);
+                    length += count;
+                    if (usedBytes >= 0) usedBytes += count + (original == null ? 0L : original.length + 4L);
+                } catch (IOException error) {
+                    // A partially written frame must be measured before the next space check.
+                    usedBytes = -1;
+                    throw error;
                 }
-                output.write(bytes, offset, count); length += count;
                 if (length - synced >= 32000) { output.getFD().sync(); originals.getFD().sync(); synced = length; }
             }
         }
@@ -292,8 +326,8 @@ public final class Outbox {
                 closed = true;
                 try { output.getFD().sync(); originals.getFD().sync(); } finally { output.close(); originals.close(); openWriters.remove(id); }
                 if (length > 0) commit(saved, raw);
-                Files.deleteIfExists(raw.toPath()); Files.deleteIfExists(new File(directory, id + ".capture").toPath());
-                if (length == 0) Files.deleteIfExists(new File(directory, id + ".frames").toPath());
+                deleteFile(raw, false); deleteFile(new File(directory, id + ".capture"), false);
+                if (length == 0) deleteFile(new File(directory, id + ".frames"), false);
             }
         }
     }

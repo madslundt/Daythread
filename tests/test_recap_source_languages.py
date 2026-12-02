@@ -117,6 +117,35 @@ async def test_one_parent_can_contain_topics_from_different_source_languages():
 
 
 @pytest.mark.anyio
+async def test_failed_language_batch_keeps_only_its_original_sections():
+    english, danish = str(uuid4()), str(uuid4())
+    english_source_section = f"## Udgivelsesplan\n{DANISH.strip()} [{english}]"
+    summary = (
+        "## Market strategy\n"
+        f"We discussed the product market and agreed to review our strategy. [{danish}]\n\n"
+        + english_source_section
+    )
+
+    class PartialTranslator(Translator):
+        async def generate_json(self, task, evidence):
+            if json.loads(evidence)["language"] == "en":
+                self.requests += 1
+                return '{"blocks":[]}'
+            return await super().generate_json(task, evidence)
+
+    inference = PartialTranslator()
+    result, trace = await normalize_source_languages(inference, summary, [
+        {"id": english, "text": ENGLISH * 4}, {"id": danish, "text": DANISH * 4},
+    ], keep_input_on_rejection=True)
+    assert result.startswith("## Markedsstrategi\nVi drøftede produktmarkedet")
+    assert result.endswith(english_source_section)
+    assert f"[{danish}]" in result
+    assert trace["kept_input_languages"] == ["en"]
+    assert trace["translated_sections"] == [{"title": "Market strategy", "language": "da"}]
+    assert trace["model_calls"] == inference.requests == 3
+
+
+@pytest.mark.anyio
 async def test_auto_rejects_translation_request_metadata_in_generated_headings():
     class EchoTranslator(Translator):
         async def translate(self, text, language):

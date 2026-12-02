@@ -36,6 +36,13 @@ struct BackendFailure: LocalizedError {
     var errorDescription: String? { L10n.key(message) }
 }
 
+/// The file stays available while a player, export sheet or download operation owns it.
+final class DownloadedAudio: Sendable {
+    let url: URL
+    init(url: URL) { self.url = url }
+    deinit { try? FileManager.default.removeItem(at: url) }
+}
+
 struct BackendClient {
     let router: BackendEndpointRouter
     let profileID: String
@@ -208,7 +215,7 @@ struct BackendClient {
         return try JSONDecoder().decode(Result.self, from: responseData)
     }
 
-    func download(_ path: String, query: [String: String]) async throws -> URL {
+    func download(_ path: String, query: [String: String]) async throws -> DownloadedAudio {
         try requireProfile()
         let candidates = router.orderedCandidates()
         var lastError: Error?
@@ -223,11 +230,11 @@ struct BackendClient {
                 try authorize(&request)
                 let session = makeSession(); defer { session.finishTasksAndInvalidate() }
                 let (temporary, response) = try await session.download(for: request)
-                try validateResponse(response, data: (try? Data(contentsOf: temporary)) ?? Data())
+                try validateResponse(response, data: Self.downloadErrorBody(from: temporary))
                 let destination = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("wav")
                 try FileManager.default.moveItem(at: temporary, to: destination)
                 router.markSuccess(endpoint.id)
-                return destination
+                return DownloadedAudio(url: destination)
             } catch {
                 lastError = error
                 guard index < candidates.count - 1, Self.shouldTryNextEndpoint(error) else { throw error }
@@ -284,9 +291,14 @@ struct BackendClient {
         request.setValue(destinationIdentity, forHTTPHeaderField: "X-Daythread-Destination")
         request.setValue(authorization?.sessionID.uuidString, forHTTPHeaderField: "X-Daythread-Session")
     }
-    func validateResponse(_ response: URLResponse, data: Data) throws {
+    private static func downloadErrorBody(from url: URL) -> Data {
+        guard let file = try? FileHandle(forReadingFrom: url) else { return Data() }
+        defer { try? file.close() }
+        return (try? file.read(upToCount: 8192)) ?? Data()
+    }
+    func validateResponse(_ response: URLResponse, data: @autoclosure () -> Data) throws {
         authorization?.expireIfNeeded(response)
-        try Self.validate(response, data: data)
+        try Self.validate(response, data: data())
     }
     func makeSession() -> URLSession {
         let configuration = URLSessionConfiguration.ephemeral
@@ -323,9 +335,10 @@ struct BackendClient {
         }
     }
 
-    static func validate(_ response: URLResponse, data: Data) throws {
+    static func validate(_ response: URLResponse, data: @autoclosure () -> Data) throws {
         guard let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode) else {
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            let data = data()
             let detail = (try? JSONDecoder().decode(JSONValue.self, from: data))?["detail"].text
             throw BackendFailure(message: L10n.source("Home-core HTTP \(status): \(detail?.isEmpty == false ? L10n.key(detail!) : String(data: data.prefix(500), encoding: .utf8) ?? L10n.source("No response detail"))"), status: status)
         }

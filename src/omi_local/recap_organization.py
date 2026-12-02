@@ -7,7 +7,12 @@ from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from .inference import SOURCE_UUID_PATTERN, InferenceError, summary_language_instruction
+from .inference import (
+    SOURCE_UUID_PATTERN,
+    InferenceError,
+    summary_language_instruction,
+    validate_citations,
+)
 from .recap_languages import normalize_source_languages
 
 if TYPE_CHECKING:
@@ -106,7 +111,9 @@ def recover_recap_prose(memory: Memory, result: dict, day: date) -> tuple[str, s
     raise InferenceError("No matching valid recap snapshot is available for recovery")
 
 
-async def organize_summary(inference: Inference, summary: str) -> tuple[str, dict]:
+async def organize_summary(
+    inference: Inference, summary: str, *, keep_input_on_rejection: bool = False,
+) -> tuple[str, dict]:
     trace = {"version": VERSION, "model_calls": 0}
     headings = list(re.finditer(r"^## ([^\n]+)\n", summary, re.M))
     if len(headings) < 2 or headings[0].start() or re.search(r"^#{3,6} ", summary, re.M):
@@ -140,7 +147,8 @@ async def organize_summary(inference: Inference, summary: str) -> tuple[str, dic
             plan = Organization.model_validate_json(text)
             used, titles = [], set()
             for group in plan.groups:
-                if "\n" in group.title or "\r" in group.title or group.title.startswith("#"):
+                if ("\n" in group.title or "\r" in group.title or group.title.startswith("#")
+                        or _CITATION.search(group.title) or _request_heading(f"## {group.title}")):
                     raise ValueError()
                 used.extend(group.section_ids)
                 title = (lookup[group.section_ids[0]]["title"]
@@ -153,6 +161,10 @@ async def organize_summary(inference: Inference, summary: str) -> tuple[str, dic
             break
         except (ValueError, KeyError):
             if attempt:
+                if keep_input_on_rejection:
+                    return summary, trace | {
+                        "status": "kept_input", "skip_reason": "invalid_organization",
+                    }
                 raise InferenceError("Invalid recap organization") from None
             task += (" The previous organization was invalid. Return every known section ID "
                      "exactly once, with nonempty plain parent titles and no extra fields.")
@@ -180,12 +192,20 @@ async def organize_recap(memory: Memory, result: dict, day: date, now: datetime)
     if not summary:
         return result
     summary, recovered = recover_recap_prose(memory, result, day)
-    organized, organization = await organize_summary(memory.inference, summary)
-    organized, languages = await normalize_source_languages(
-        memory.inference, organized, result["sources"],
+    organized, organization = await organize_summary(
+        memory.inference, summary, keep_input_on_rejection=True,
     )
-    if _request_heading(organized):
-        raise InferenceError("Recap organization returned a request envelope as a heading")
+    normalized, languages = await normalize_source_languages(
+        memory.inference, organized, result["sources"], keep_input_on_rejection=True,
+    )
+    try:
+        if (_request_heading(normalized)
+                or _CITATION.findall(normalized) != _CITATION.findall(organized)):
+            raise InferenceError("Invalid source-language block translation")
+        organized = validate_citations(normalized, result["sources"])
+    except InferenceError:
+        languages.update(status="kept_input", translated_sections=[],
+                         skip_reason="invalid_normalized_recap")
     if recovered:
         organization["recovered_from_output_id"] = recovered
     organization["source_languages"] = languages
@@ -199,9 +219,13 @@ async def organize_recap(memory: Memory, result: dict, day: date, now: datetime)
     counts = {key: previous[key] for key in (
         "eligible_transcripts", "pending_chunks", "blocked_chunks", "selection_observed_at",
     ) if key in previous}
+    # Older saved recaps predate selection counts. Capture a complete observation
+    # at refresh time instead of publishing an incomplete evidence record.
+    if not {"eligible_transcripts", "pending_chunks", "blocked_chunks"} <= counts.keys():
+        counts = None
     start, end = memory.day_window(day)
     result["evidence"] = memory.evidence_metadata(
         result["sources"], organized, "transcribed_recordings", start, end,
-        result["completeness"], trace, counts, kind="recap",
+        result.get("completeness"), trace, counts, kind="recap",
     )
     return result

@@ -1,10 +1,54 @@
 import XCTest
 import SwiftUI
 import Network
+import OmiCore
 @testable import Daythread
 
 @MainActor
 final class DayRefreshTests: XCTestCase {
+    func testCalendarPrioritizesSummaryMarkers() throws {
+        let diary = DiaryCalendar(timeZone: try XCTUnwrap(TimeZone(identifier: "Europe/Copenhagen")))
+        let month = "2024-02"
+        let response: JSONValue = .object(["month": .string(month), "days": .array([
+            .object(["day": .string("2024-02-01"), "has_recordings": .bool(true), "has_summary": .bool(false)]),
+            .object(["day": .string("2024-02-02"), "has_summary": .bool(true)]),
+            .object(["day": .string("2024-02-03"), "has_recordings": .bool(false), "has_summary": .bool(false)]),
+            .object(["day": .string("2024-02-29"), "has_recordings": .bool(true), "has_summary": .bool(true)]),
+            .object(["day": .string("2024-02-30"), "has_recordings": .bool(true)]),
+            .object(["day": .string("2024-03-01"), "has_recordings": .bool(true)]),
+        ])])
+        XCTAssertEqual(try CalendarDay.month(response, requestedMonth: month, diary: diary), [
+            "2024-02-01": .recordings,
+            "2024-02-02": .summary,
+            "2024-02-29": .summary,
+        ])
+        XCTAssertThrowsError(try CalendarDay.month(response, requestedMonth: "2024-03", diary: diary))
+    }
+
+    func testAudioResponseValidationReadsOnlyAnErrorBody() throws {
+        let url = URL(string: "http://127.0.0.1:9")!
+        let client = try BackendClient(address: url.absoluteString)
+        let success = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+        var reads = 0
+        func errorBody() -> Data { reads += 1; return Data() }
+        try client.validateResponse(success, data: errorBody())
+        XCTAssertEqual(reads, 0)
+        let failure = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil))
+        XCTAssertThrowsError(try client.validateResponse(failure, data: errorBody()))
+        XCTAssertEqual(reads, 1)
+    }
+    func testDownloadedAudioIsRemovedAfterTheLastOwnerReleasesIt() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data([1]).write(to: url)
+        var download: DownloadedAudio? = DownloadedAudio(url: url)
+        var playback = download
+        download = nil
+        XCTAssertEqual(playback?.url, url)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+        playback = nil
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+    }
+
     func testEmptyActionPointsDoNotInsertRowsDuringBackgroundRefresh() async throws {
         let defaults = UserDefaults.standard
         let keys = ["backendURL", "backendEndpoints.v1", "selectedProfileID", "capturePaused"]

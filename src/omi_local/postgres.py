@@ -131,9 +131,9 @@ def _functions(sql, *, json_value=False):
         replacement = None
         if name in {"json_extract", "json_type", "json_remove"}:
             path = args[1].strip("'")
-            if not re.fullmatch(r"\$(?:\.[a-zA-Z_][a-zA-Z0-9_]*)+", path):
+            if not re.fullmatch(r"\$(?:\.[a-zA-Z_][a-zA-Z0-9_]*|\[\d+\])+", path):
                 raise ValueError("Unsupported archive JSON path")
-            components = path[2:].split(".")
+            components = re.findall(r"[a-zA-Z_][a-zA-Z0-9_]*|\d+", path)
             encoded = "ARRAY[" + ",".join("'" + part + "'" for part in components) + "]"
             if name == "json_remove":
                 replacement = f"(({args[0]})::jsonb #- {encoded})::text"
@@ -145,12 +145,18 @@ def _functions(sql, *, json_value=False):
                 replacement = f"(({args[0]})::jsonb {operator} {encoded})"
                 if not json_value and components[-1] in {"part_index", "part_count"}:
                     replacement = f"({replacement})::integer"
+                elif not json_value and components[-1] in {"treat_as_meeting", "no_recap_content"}:
+                    replacement = f"({replacement})::boolean::integer"
                 elif not json_value and components[-1] in {"latitude", "longitude"}:
                     replacement = f"({replacement})::double precision"
         elif name == "json_object":
             replacement = "(json_build_object(" + ",".join(args) + "))::text"
         elif name == "json_each":
-            replacement = f"jsonb_array_elements_text(({args[0]})::jsonb) AS daythread_json(value)"
+            alias = re.match(r"\s+AS\s+(\w+)", sql[cursor:], re.I)
+            table = alias[1] if alias else "daythread_json"
+            if alias:
+                cursor += alias.end()
+            replacement = f"jsonb_array_elements_text(({args[0]})::jsonb) AS {table}(value)"
         elif name == "sum" and re.search(r"[=<>]|\bIS\b", args[0], re.I):
             replacement = f"sum(({args[0]})::integer)"
         elif name == "julianday":
@@ -352,7 +358,7 @@ class PostgresConnection:
 
     def _trigger(self, script):
         parsed = re.fullmatch(
-            r"CREATE TRIGGER IF NOT EXISTS\s+(\w+)\s+(BEFORE|AFTER)\s+"
+            r"CREATE TRIGGER(?: IF NOT EXISTS)?\s+(\w+)\s+(BEFORE|AFTER)\s+"
             r"(INSERT|DELETE|UPDATE(?:\s+OF\s+[\w, ]+)?)\s+ON\s+(\w+)\s*"
             r"(?:WHEN\s+(.*?))?\s*BEGIN\s*(.*?)\s*END",
             script,

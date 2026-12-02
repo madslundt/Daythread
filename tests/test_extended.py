@@ -1,3 +1,4 @@
+import gzip
 import io
 import sqlite3
 import wave
@@ -312,6 +313,7 @@ def test_spa_assets_and_deep_links_do_not_capture_missing_api_routes(config, tmp
     root.mkdir()
     (root / "index.html").write_text("<html>Omi application</html>")
     (root / "app.js").write_text("window.omi = true")
+    (root / "app.js.gz").write_bytes(gzip.compress((root / "app.js").read_bytes()))
     config = config.model_copy(update={"web_dir": root})
     with TestClient(create_app(config)) as client:
         assert client.get("/").status_code == 200
@@ -321,7 +323,13 @@ def test_spa_assets_and_deep_links_do_not_capture_missing_api_routes(config, tmp
             assert response.status_code == 200
             assert response.text == "<html>Omi application</html>"
             assert response.headers["cache-control"] == "no-cache"
-        assert client.get("/app.js").text == "window.omi = true"
+        for encoding, expected in (("gzip", "gzip"), ("*", "gzip"), ("identity", None),
+                                   ("gzip;q=0, *", None), ("gzip;q=0.1, identity", None)):
+            asset = client.get("/app.js", headers={"Accept-Encoding": encoding})
+            assert asset.text == "window.omi = true"
+            assert asset.headers.get("content-encoding") == expected
+            assert asset.headers["vary"] == "Accept-Encoding"
+            assert "javascript" in asset.headers["content-type"]
         assert client.get("/v1/unknown").status_code == 404
         assert client.get("/missing.js").status_code == 404
         assert client.get("/%2e%2e/omi.sqlite3").status_code == 404

@@ -48,6 +48,7 @@ class Inference:
 
 @pytest.fixture
 def client(tmp_path, monkeypatch):
+    monkeypatch.setattr("omi_local.archive_store.utc_now", lambda: AT + timedelta(days=1))
     monkeypatch.setattr("omi_local.service.utc_now", lambda: AT + timedelta(hours=2))
     settings = Settings(data_dir=tmp_path, timezone="UTC", worker_enabled=False, _env_file=None)
     with TestClient(create_app(settings)) as client:

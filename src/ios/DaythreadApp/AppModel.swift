@@ -298,6 +298,7 @@ final class AppModel {
     var capturePhoneID: UUID { phoneID }
     var now = Date()
     var player: AVAudioPlayer?
+    @ObservationIgnored private var playbackDownload: DownloadedAudio?
     @ObservationIgnored private let playbackDelegate = AudioPlaybackDelegate()
     var playbackStatus = ""
     @ObservationIgnored var store: DurableStore?
@@ -969,10 +970,14 @@ final class AppModel {
     func retryUploads() { uploader?.retry() }
     func stopPlayback() {
         let hadPlayer = player != nil
-        player?.stop(); player = nil; playbackStatus = ""
+        player?.stop(); player = nil; playbackDownload = nil; playbackStatus = ""
         if hadPlayer, microphone.active == nil {
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         }
+    }
+    func play(_ download: DownloadedAudio) {
+        play(download.url)
+        if player?.url == download.url { playbackDownload = download }
     }
     func play(_ url: URL, startAt: TimeInterval = 0, rate: Float = 1) {
         guard microphone.active == nil else {

@@ -59,47 +59,101 @@ struct ChatQuestionBubble: View {
 
 struct ChatMessageView: View {
     let message: JSONValue
-    @State private var sourcesExpanded = false
+    var cached = false
+    @Environment(\.timeZone) private var timeZone
+    @State private var citationToken = UUID()
+    @State private var selectedSourceID: String?
+    @State private var relatedExpanded = false
     @State private var evidenceExpanded = false
 
     var body: some View {
         if message["role"].text == "user" {
             ChatQuestionBubble(text: message["content"].text)
         } else {
+            let content = message["content"].text
+            let citations = ChatRecordingCitations(answer: content, sources: message["sources"].array, token: citationToken)
+            let cited = citations.groups.filter(\.cited)
+            let related = citations.groups.filter { !$0.cited }
+            let stale = message["stale"] == .bool(true)
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
                     Label("Daythread", systemImage: "sparkle").font(.caption.weight(.semibold)).foregroundStyle(Theme.accent)
                     Spacer()
-                    ChatMessageTextActions(content: message["content"].text)
-                    ShareLink(item: message["content"].text) {
+                    ChatMessageTextActions(content: content)
+                    ShareLink(item: content) {
                         Image(systemName: "square.and.arrow.up").frame(width: 44, height: 44)
                     }.accessibilityLabel(L10n.text("Share answer"))
                 }
-                if message["stale"] == .bool(true) {
+                if stale {
                     Label(L10n.text("Historical answer: transcript evidence changed. Ask again for a current answer."), systemImage: "clock.arrow.circlepath")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                ChatMarkdownText(content: message["content"].text)
+                ChatMarkdownText(content: citations.markdown)
+                    .environment(\.openURL, OpenURLAction { url in
+                        guard url.scheme == ChatRecordingCitations.scheme else { return .systemAction }
+                        guard let id = citations.links[url] else { return .discarded }
+                        selectedSourceID = id
+                        return .handled
+                    })
                 if !message["retrieval_details"]["notice"].text.isEmpty {
                     Text(L10n.key(message["retrieval_details"]["notice"].text)).font(.caption).foregroundStyle(.secondary)
                 }
-                if !message["sources"].array.isEmpty {
-                    DisclosureGroup(isExpanded: $sourcesExpanded) {
-                        SourceList(sources: message["sources"].array)
-                    } label: {
-                        Label(L10n.text("Recordings (\(message["sources"].array.count))"), systemImage: "waveform")
-                            .font(.subheadline.weight(.medium))
+                if !cited.isEmpty {
+                    Text(L10n.text("Cited sources")).font(.subheadline.weight(.semibold))
+                        .accessibilityAddTraits(.isHeader)
+                    sourceCards(cited)
+                }
+                if !related.isEmpty {
+                    DisclosureGroup(L10n.text("Related sources") + " (\(related.count))", isExpanded: $relatedExpanded) {
+                        if relatedExpanded { sourceCards(related) }
                     }
                 }
                 DisclosureGroup(isExpanded: $evidenceExpanded) {
                     if evidenceExpanded {
-                        EvidenceFeedbackView(outputID: message["id"].text, evidence: message["evidence"], outputText: message["content"].text)
+                        EvidenceFeedbackView(outputID: message["id"].text, evidence: message["evidence"], outputText: content)
                             .padding(.top, 8)
                     }
                 } label: {
                     Text(L10n.text("Evidence & feedback")).font(.caption)
                 }.tint(.secondary)
-            }.padding(16).background(Theme.surface, in: RoundedRectangle(cornerRadius: 22))
+            }
+            .padding(16).background(Theme.surface, in: RoundedRectangle(cornerRadius: 22))
+            .sheet(item: Binding<ChatRecordingSelection?>(get: {
+                guard let id = selectedSourceID,
+                      let group = citations.groups.first(where: { $0.entries.contains { $0.id == id } }) else { return nil }
+                return ChatRecordingSelection(group: group, sourceID: id)
+            }, set: { selectedSourceID = $0?.sourceID })) { selection in
+                ChatRecordingInspector(selection: selection, historical: stale, cached: cached)
+            }
+        }
+    }
+
+    private func sourceCards(_ groups: [ChatRecordingGroup]) -> some View {
+        ForEach(groups) { group in
+            let source = group.primary
+            Button { selectedSourceID = source.id } label: {
+                HStack(alignment: .top, spacing: 12) {
+                    Text("\(group.number)").font(.caption.monospacedDigit().weight(.semibold))
+                        .frame(width: 26, height: 26).background(Theme.accent.opacity(0.10), in: Circle())
+                        .foregroundStyle(Theme.accent).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(source.title).font(.subheadline.weight(.medium)).foregroundStyle(.primary)
+                        if let started = source.started {
+                            Text(DiaryCalendar(timeZone: timeZone).label(started, template: "d MMM yyyy HHmm"))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        let preview = source.excerpts.first?.text ?? source.text
+                        if !preview.isEmpty {
+                            Text(preview).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                    Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary).accessibilityHidden(true)
+                }.multilineTextAlignment(.leading).padding(10)
+                    .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 12))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(L10n.text("Source \(group.number)") + ", " + source.title)
         }
     }
 }

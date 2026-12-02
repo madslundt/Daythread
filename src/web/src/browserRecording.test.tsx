@@ -147,13 +147,13 @@ describe("microphone capture lifecycle", () => {
     expect(failed).toHaveBeenCalledWith(expect.stringContaining("limit"));
     expect(stop).toHaveBeenCalledTimes(2);
   });
-  it("shows recording and secure-origin guidance in English and Danish", () => {
+  it("shows recording and secure-origin guidance in English and Danish", async () => {
     vi.stubGlobal("navigator", {});
     const props = { owner: "owner", timezone: "UTC", visible: true, onUpload: vi.fn(), onUploaded: vi.fn() };
     expect(renderToStaticMarkup(<BrowserRecorder {...props} />)).toContain("Start recording");
     expect(renderToStaticMarkup(<BrowserRecorder {...props} />)).toContain("Upload recordings");
     expect(renderToStaticMarkup(<BrowserRecorder {...props} />)).toContain("HTTPS or localhost");
-    setLanguagePreference("da");
+    await setLanguagePreference("da");
     const html = renderToStaticMarkup(<BrowserRecorder {...props} />);
     expect(html).toContain("Start optagelse");
     expect(html).toContain("Upload optagelser");

@@ -25,6 +25,27 @@ public class OutboxPriorityTest {
             .put("occurred_at", start.plusSeconds(offset).toString()));
     }
     private List<String> ids(Outbox outbox) throws Exception { return outbox.uploadPlan().stream().map(Outbox.Item::id).toList(); }
+    @Test public void retryingOneArchivePreservesOtherUploadsAndDependentActions() throws Exception {
+        Outbox outbox = new Outbox(temporary.newFolder());
+        Destination other = new Destination(List.of("https://other.example"), "default");
+        String prefix = audio(outbox, home, "pendant", 0, 1);
+        String action = outbox.enqueue("generation", home, WearableAction.ANSWER.request(30, start.plusSeconds(1), "pendant"));
+        String independent = audio(outbox, other, "pendant", 2, 1);
+        List<Outbox.Item> plan = outbox.uploadPlan();
+        assertEquals(List.of(prefix, action, independent), plan.stream().map(Outbox.Item::id).toList());
+        UploadRetries retries = new UploadRetries();
+        retries.failed(plan.get(0), 0);
+        assertFalse(retries.ready(plan.get(1), 100));
+        assertTrue(retries.ready(plan.get(2), 100));
+        retries.uploaded(plan.get(2));
+        assertFalse(retries.ready(plan.get(0), 29999));
+        assertTrue(retries.ready(plan.get(0), 30000));
+        retries.uploaded(plan.get(0));
+        assertTrue(retries.ready(plan.get(1), 30000));
+        retries.failed(plan.get(1), 30000);
+        assertTrue(retries.ready(plan.get(0), 30000));
+        assertFalse(retries.ready(plan.get(1), 30000));
+    }
     @Test public void marksAndMeetingsBypassOlderAudioGapsAndStateInCaptureOrder() throws Exception {
         Outbox outbox = new Outbox(temporary.newFolder());
         ArrayList<String> backlog = new ArrayList<>();

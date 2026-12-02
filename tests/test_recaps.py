@@ -19,7 +19,7 @@ from omi_local.recaps import _daily_recap_purpose, topic_sources
 from omi_local.settings import Settings
 from omi_local.summary_templates import SummaryTemplate
 from omi_local.voice_activity import VERSION
-from omi_local.worker import scheduled_recaps
+from omi_local.worker import RecapBatcher, pending_recap_days, scheduled_recaps
 
 AT = datetime(2026, 10, 16, 12, tzinfo=UTC)
 ORDERED_SPEECH_MARKER = (
@@ -83,6 +83,26 @@ def insert(client, at=AT, text="Share the notes tomorrow", kind="", duration=60,
     store.ingest(key, "omi", at, wav(recording.bytes if text else b""), duration, source_kind=kind)
     store.complete(key, text, details={"voice_activity": activity} if activity else None)
     return key
+
+
+def test_worker_scans_metadata_once_and_empty_meeting_poll_skips_audio(client, monkeypatch):
+    memory = client.app.state.memory
+    for minutes in (10, 22, 38, 53):
+        insert(client, AT - timedelta(minutes=minutes), kind="manual_upload")
+    reads = []
+    original = memory.store._recap_rows
+
+    def track(*args):
+        rows = original(*args)
+        reads.append(len(rows))
+        return rows
+
+    monkeypatch.setattr(memory.store, "_recap_rows", track)
+    assert memory.timeline()["meetings"] == []
+    assert memory.store.pending_recap_activity() == []
+    assert reads == []
+    pending_recap_days(memory, AT, RecapBatcher())
+    assert reads == [4]
 
 
 def test_recap_excludes_the_entire_open_conversation_but_keeps_completed_ones(client):
@@ -744,6 +764,110 @@ def test_legacy_schedule_does_not_delay_automatic_recaps(client, monkeypatch):
     now = AT.replace(hour=22)
     asyncio.run(scheduled_recaps(memory))
     assert client.get("/v1/recaps/2026-10-16").json()["summary"]
+
+
+@pytest.mark.parametrize("stage", ["topic_organization", "source_languages"])
+def test_automatic_recap_saves_cited_prose_when_optional_model_pass_is_invalid(
+    client, monkeypatch, stage,
+):
+    import asyncio
+
+    memory = client.app.state.memory
+    source_id = insert(client, kind="manual_upload", text="Vi sender de redigerede noter i morgen.")
+    draft = f"## Project follow-up\n\nWe will send the notes tomorrow. [{source_id}]"
+    if stage == "topic_organization":
+        draft += f"\n\n## Schedule\n\nThe notes go out tomorrow. [{source_id}]"
+    calls = []
+
+    class Model(FakeInference):
+        settings = SimpleNamespace(
+            summary_language="auto" if stage == "source_languages" else "en",
+        )
+
+        def for_task(self, task):
+            assert task == "summary"
+            return self
+
+        async def summarize(self, sources, purpose):
+            return draft
+
+        async def translate(self, *_):
+            pytest.fail("Source-language normalization uses the block translator")
+
+        async def generate(self, task, evidence):
+            assert stage == "topic_organization"
+            calls.append(task)
+            return '{"groups":[]}'
+
+        async def generate_json(self, task, evidence):
+            assert stage == "source_languages"
+            calls.append(task)
+            return '{"blocks":[]}'
+
+    def detect(_setting, text):
+        return "da" if "Vi sender" in text else "en"
+
+    async def skip_topic_analysis(_group):
+        pass
+
+    monkeypatch.setattr("omi_local.recap_languages.resolve_summary_language", detect)
+    monkeypatch.setattr(memory.recaps, "prepare_topics", skip_topic_analysis)
+    memory.inference = Model()
+    asyncio.run(scheduled_recaps(memory))
+    result = client.get("/v1/recaps/2026-10-16").json()
+    assert result["summary"] == draft
+    assert result["evidence"]["selected"][0]["id"] == source_id
+    organization = result["evidence"]["pipeline"]["topic_organization"]
+    fallback = organization["source_languages"] if stage == "source_languages" else organization
+    assert fallback["status"] == "kept_input"
+    assert fallback["model_calls"] == 2
+    day = client.get("/v1/calendar?month=2026-10&archive=true").json()["days"][0]
+    assert day == {"day": "2026-10-16", "has_summary": True, "has_recordings": True}
+    asyncio.run(scheduled_recaps(memory))
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("fully_cited", [True, False])
+def test_automatic_recap_keeps_only_a_valid_draft_after_coherence_rejection(
+    client, monkeypatch, fully_cited,
+):
+    import asyncio
+
+    memory = client.app.state.memory
+    source_id = insert(client, kind="manual_upload")
+    draft = f"## Notes\n\nShare the notes tomorrow. [{source_id}]"
+    if not fully_cited:
+        draft += "\n\nAn uncited claim should prevent fallback."
+    calls = []
+
+    async def summarize(sources, purpose):
+        return draft
+
+    def rejected_edit(request):
+        calls.append(request)
+        return httpx.Response(200, json={"choices": [{
+            "message": {"content": "## Notes\n\nThe reviewer omitted the citation."},
+        }]})
+
+    async def run_worker():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(rejected_edit)) as http:
+            reviewer = Inference(memory.settings, http)
+            monkeypatch.setattr(memory.inference, "cohere_completed_summary",
+                                reviewer.cohere_completed_summary, raising=False)
+            await scheduled_recaps(memory)
+
+    monkeypatch.setattr(memory.inference, "summarize", summarize)
+    asyncio.run(run_worker())
+    assert len(calls) == 2
+    result = client.get("/v1/recaps/2026-10-16").json()
+    if fully_cited:
+        assert result["summary"] == draft
+        review, = result["evidence"]["pipeline"]["conversation_coherence"]["reviews"]
+        assert review["status"] == "kept_draft"
+        assert review["model_calls"] == 2
+        assert review["validation_error"] == "paragraph_uncited"
+    else:
+        assert result["summary"] is None
 
 
 def test_voice_detector_observes_silence_and_failure_stays_unknown(monkeypatch):

@@ -2,15 +2,10 @@ import { sendHintEvent, meetingCaptureDevice } from "./hintActions";
 import { t } from "./i18n";
 import { resolveProfile, savedProfile, selectProfile, type Profile, type ProfileDirectory } from "./profiles";
 import { ImportanceProvider } from "./Importance";
-import { useEffect, useRef, useState } from "react";
-import { ConversationPrep } from "./ConversationPrep";
-import { Labels } from "./Labels";
-import { Chat } from "./Chat";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Inbox } from "./Inbox";
 import { DateNavigator } from "./Calendar";
-import { Diary } from "./Diary";
-import { Rewind, type RewindIntent } from "./Rewind";
-import { Settings } from "./Settings";
+import type { RewindIntent } from "./Rewind";
 import { Today } from "./Today";
 import { UploadDialog } from "./UploadDialog";
 import { BrowserRecorder } from "./BrowserRecorder";
@@ -21,10 +16,17 @@ import { Navigation, pages, type Page } from "./Navigation";
 import { dayFromPath, isDayPage, pageFromPath, pagePath, profileRoute, navigatePath, subscribeNavigation } from "./routing";
 import type { ChatScope, Status, Timeline } from "./types";
 import { useResource } from "./useResource";
-import { Notice } from "./UI";
+import { Loading, Notice } from "./UI";
 import { useInterfaceLanguage } from "./i18n";
 import { ManagedAccountBadge, ManagedAccountProvider, ManagedArchiveGate, useManagedAccount } from "./ManagedAccount";
 import { managedServiceUrl } from "./managedService";
+
+const ConversationPrep = lazy(() => import("./ConversationPrep").then(module => ({ default: module.ConversationPrep })));
+const Labels = lazy(() => import("./Labels").then(module => ({ default: module.Labels })));
+const Chat = lazy(() => import("./Chat").then(module => ({ default: module.Chat })));
+const Diary = lazy(() => import("./Diary").then(module => ({ default: module.Diary })));
+const Rewind = lazy(() => import("./Rewind").then(module => ({ default: module.Rewind })));
+const Settings = lazy(() => import("./Settings").then(module => ({ default: module.Settings })));
 
 export default function App() {
   useInterfaceLanguage();
@@ -268,56 +270,58 @@ function ProfileApp({ profiles, selected, onSelect, onCreate, onUpdate, profileE
         {timeline.data?.active_meeting ? (
           <ActiveMeeting captureDeviceID={timeline.data.active_meeting.meeting_capture_device_id} />
         ) : null}
-        {prepOpen ? (
-          <ConversationPrep timezone={timezone} onDirtyChange={setPrepDirty} onClose={() => { setPrepOpen(false); setPrepDirty(false); }} />
-        ) : page === "today" ? (
-          <Today
-            key={`${day}-${version}`}
-            day={day}
-            timezone={timezone}
-            status={status.data}
-            statusError={status.error}
-            timeline={timeline.data}
-            onPrepare={() => setPrepOpen(true)}
-            onUpload={() => setUploadFiles([])}
-            onRewind={rewind}
-            onChat={openChat}
-          />
-        ) : page === "rewind" ? (
-          <Rewind timezone={timezone} intent={rewindIntent} />
-        ) : page === "diary" ? (
-          <Diary
-            key={version}
-            day={day}
-            timezone={timezone}
-            onDay={selectDay}
-            onChat={openChat}
-            onUpload={() => setUploadFiles([])}
-            onRewind={rewind}
-            onRewindAt={rewindAt}
-          />
-        ) : page === "inbox" ? (
-          <Inbox timezone={timezone} />
-        ) : page === "labels" ? (
-          <Labels timezone={timezone} />
-        ) : page === "chat" ? (
-          <Chat
-            key={chatIntent?.id}
-            timezone={timezone}
-            initialScope={chatIntent?.scope}
-            initialQuestion={chatIntent?.question}
-          />
-        ) : (
-          <Settings
-            profiles={profiles} selectedProfile={selected} onCreateProfile={onCreate}
-            onUpdateProfile={onUpdate} onSelectProfile={onSelect}
-            profileError={profileError} onRetryProfiles={onRetryProfiles}
-            onSaved={() => {
-              status.refresh();
-              timeline.refresh();
-            }}
-          />
-        )}
+        <Suspense fallback={<Loading />}>
+          {prepOpen ? (
+            <ConversationPrep timezone={timezone} onDirtyChange={setPrepDirty} onClose={() => { setPrepOpen(false); setPrepDirty(false); }} />
+          ) : page === "today" ? (
+            <Today
+              key={`${day}-${version}`}
+              day={day}
+              timezone={timezone}
+              status={status.data}
+              statusError={status.error}
+              timeline={timeline.data}
+              onPrepare={() => setPrepOpen(true)}
+              onUpload={() => setUploadFiles([])}
+              onRewind={rewind}
+              onChat={openChat}
+            />
+          ) : page === "rewind" ? (
+            <Rewind timezone={timezone} intent={rewindIntent} />
+          ) : page === "diary" ? (
+            <Diary
+              key={version}
+              day={day}
+              timezone={timezone}
+              onDay={selectDay}
+              onChat={openChat}
+              onUpload={() => setUploadFiles([])}
+              onRewind={rewind}
+              onRewindAt={rewindAt}
+            />
+          ) : page === "inbox" ? (
+            <Inbox timezone={timezone} />
+          ) : page === "labels" ? (
+            <Labels timezone={timezone} />
+          ) : page === "chat" ? (
+            <Chat
+              key={chatIntent?.id}
+              timezone={timezone}
+              initialScope={chatIntent?.scope}
+              initialQuestion={chatIntent?.question}
+            />
+          ) : (
+            <Settings
+              profiles={profiles} selectedProfile={selected} onCreateProfile={onCreate}
+              onUpdateProfile={onUpdate} onSelectProfile={onSelect}
+              profileError={profileError} onRetryProfiles={onRetryProfiles}
+              onSaved={() => {
+                status.refresh();
+                timeline.refresh();
+              }}
+            />
+          )}
+        </Suspense>
       </main>
       <Navigation page={page} navigate={navigate} hrefForPage={hrefForPage} mobile />
       {uploadFiles !== null ? (

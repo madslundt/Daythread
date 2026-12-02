@@ -1,7 +1,9 @@
-import { useEffect, useId, useRef, useState } from "react";
-import { Chat } from "./Chat";
+import { lazy, Suspense, useEffect, useId, useRef, useState } from "react";
+import { Loading } from "./UI";
 import { Icon } from "./Icon";
 import { t } from "./i18n";
+
+const Chat = lazy(() => import("./Chat").then(module => ({ default: module.Chat })));
 
 export function DayChatBubble({ day, timezone, filtered }: { day: string; timezone: string; filtered: boolean }) {
   const [open, setOpen] = useState(false);
@@ -28,7 +30,12 @@ export function DayChatBubble({ day, timezone, filtered }: { day: string; timezo
           event.preventDefault(); close();
         }
       }}>
-      {started ? <Chat timezone={timezone} initialScope={{ kind: "day", day }} dayChat={{ day, filtered, onClose: close }} /> : null}
+      {started ? (
+        <Suspense fallback={<Loading />}>
+          <Chat timezone={timezone} initialScope={{ kind: "day", day }}
+            dayChat={{ day, filtered, onClose: close }} />
+        </Suspense>
+      ) : null}
     </div>
   </div>;
 }

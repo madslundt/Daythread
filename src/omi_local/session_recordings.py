@@ -164,7 +164,8 @@ def session_recording_routes(memory: Callable) -> APIRouter:
         current = load(group_id, day, q, zone_id, tag_id, archive=archive)
         return current.snapshot(attributed=saved_speaker_turns(memory(), current.rows))
 
-    @router.api_route("/{group_id}/audio", methods=["GET", "HEAD"])
+    @router.get("/{group_id}/audio")
+    @router.head("/{group_id}/audio")
     def audio(
         group_id: UUID, day: date, request: Request,
         q: str = Query(default="", max_length=200),

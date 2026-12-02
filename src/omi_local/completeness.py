@@ -335,7 +335,8 @@ class CompletenessStore:
         if summary is not None:
             db.execute("INSERT INTO summary_outputs VALUES(?,?)", (output_id, summary))
             db.executemany("INSERT OR IGNORE INTO summary_output_sources VALUES(?,?)",
-                           [(output_id, source["id"]) for source in sources])
+                           [(output_id, key) for source in sources
+                            for key in source.get("source_ids", [source["id"]])])
 
     def save_evidence(
         self, output_id: str, evidence: dict, sources: list[dict], summary: str | None = None,
@@ -354,6 +355,12 @@ class CompletenessStore:
             result = json.loads(row[0])
             changed = []
             for source in result["selected"]:
+                if source.get("reference_type") == "recording_transcription":
+                    try:
+                        self.recording_reference_text(db, source)
+                    except EvidenceChanged:
+                        changed.append(source["id"])
+                    continue
                 current = db.execute(
                     "SELECT text,transcript_version,source_version FROM audio WHERE id=?",
                     (source["id"],),

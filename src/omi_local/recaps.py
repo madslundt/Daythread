@@ -5,15 +5,16 @@ import hashlib
 import json
 import sqlite3
 from collections.abc import Callable
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import date, datetime
+from functools import cached_property
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
 from .completion_events import publish_recap
 from .conversation_state import (
     Conversation,
-    activity,
-    conversations,
     finished_file,
     manual_upload,
     meeting_timeline,
@@ -36,8 +37,10 @@ from .recording_transcription_selection import (
     RecordingTranscriptReference,
 )
 from .speaker_projection import project_utterances
+from .speakers import SpeakerSources
 from .speakers import fingerprint as speaker_fingerprint
 from .summary_coherence import VERSION as COHERENCE_VERSION
+from .summary_coherence import review_recap_draft
 from .summary_filter import NO_CONTENT
 from .summary_filter import VERSION as SUMMARY_FILTER_VERSION
 from .summary_templates import VERSION as TEMPLATE_VERSION
@@ -206,39 +209,107 @@ def _daily_recap_purpose(
     )
 
 
+class RecapRead:
+    """Shared grouping and speaker inputs for one synchronous read transaction."""
+
+    def __init__(self, store, db, now):
+        self.store = store
+        self.db = db
+        self.now = now
+
+    @cached_property
+    def snapshot(self):
+        return self.store.recap_snapshot(self.db)
+
+    @cached_property
+    def timeline(self):
+        return meeting_timeline(self.snapshot, self.now)
+
+    @cached_property
+    def groups(self):
+        return recordings(self.snapshot, self.now, 5 * 60, timeline=self.timeline)
+
+    @cached_property
+    def speaker_sources(self):
+        return SpeakerSources(self.snapshot, self.timeline, self.now)
+
+
 class Recaps:
     def __init__(self, memory: Memory):
         self.memory = memory
+        self._active_read: ContextVar[RecapRead | None] = ContextVar("recap_read", default=None)
+
+    @contextmanager
+    def read_view(self, now, db=None):
+        current = self._active_read.get()
+        if current and (db is None or db is current.db) and now == current.now:
+            yield current
+            return
+        if db is None:
+            with self.memory.store.connect() as connection:
+                connection.execute("BEGIN")
+                with self.read_view(now, connection) as view:
+                    yield view
+            return
+        view = RecapRead(self.memory.store, db, now)
+        token = self._active_read.set(view)
+        try:
+            yield view
+        finally:
+            self._active_read.reset(token)
 
     def presentation(self, day: date):
         return selected(self.memory, day)
 
     def groups(self, now: datetime, db: sqlite3.Connection | None = None) -> list[Conversation]:
-        return recordings(self.memory.store.recap_snapshot(db), now,
-                          5 * 60)
+        with self.read_view(now, db) as view:
+            return view.groups
 
     def for_day(self, groups: list[Conversation], day: date) -> list[Conversation]:
         start, end = map(stamp, self.memory.day_window(day))
         # Cross-midnight conversations remain whole; both days disclose full source context.
         return [group for group in groups if group.start < end and group.end > start]
 
+    def invalidate_shifted_diaries(self) -> None:
+        """Remove current projections whose originals no longer belong to their saved day."""
+        store = self.memory.store
+        with store.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if not db.execute("SELECT 1 FROM diary LIMIT 1").fetchone():
+                return
+            bounds = {}
+            for group in self.groups(utc_now(), db):
+                interval = group.start, group.end
+                bounds.update((source["id"], interval) for source in group.sources)
+            shifted = []
+            for row in db.execute("SELECT day,json_extract(content,'$.sources') AS sources "
+                                  "FROM diary"):
+                sources = json.loads(row["sources"] or "[]")
+                saved = {key for source in sources
+                         for key in source.get("source_ids", [source["id"]])}
+                start, end = map(stamp, self.memory.day_window(date.fromisoformat(row["day"])))
+                if not saved or any(key not in bounds or bounds[key][0] >= end
+                                    or bounds[key][1] <= start for key in saved):
+                    shifted.append((row["day"],))
+            db.executemany("DELETE FROM diary WHERE day=?", shifted)
+        if shifted:
+            store._prune_files()
+
     def speaker_projection(self, group: Conversation, db=None) -> dict[str, dict]:
         """Read current source-local diarization evidence in the caller's SQLite snapshot."""
         speakers = self.memory.speakers
-        if db is None:
-            with self.memory.store.connect() as connection:
-                connection.execute("BEGIN")
-                return self.speaker_projection(group, connection)
-        snapshot = self.memory.store.recap_snapshot(db)
-        now = utc_now()
-        timeline = meeting_timeline(snapshot, now)
-        groups = conversations(snapshot, now, 5 * 60, timeline=timeline)
+        view = self._active_read.get()
+        if view is None or (db is not None and db is not view.db):
+            with self.read_view(utc_now(), db) as view:
+                return self.speaker_projection(group, view.db)
+        db = view.db
+        snapshot, timeline = view.snapshot, view.timeline
         source_ids = {row["id"] for row in group.sources}
         scopes = {}
         if group.sources:
             first = speakers.resolve(
                 "source", group.sources[0]["id"], db, snapshot=snapshot,
-                groups=groups, timeline=timeline,
+                index=view.speaker_sources, timeline=timeline,
             )
             if source_ids <= {row["id"] for row in first["rows"]}:
                 scopes = {source_id: first for source_id in source_ids}
@@ -247,7 +318,7 @@ class Recaps:
                 for row in group.sources[1:]:
                     scope = speakers.resolve(
                         "source", row["id"], db, snapshot=snapshot,
-                        groups=groups, timeline=timeline,
+                        index=view.speaker_sources, timeline=timeline,
                     )
                     scopes[row["id"]] = scope
 
@@ -327,6 +398,11 @@ class Recaps:
         self, groups: list[Conversation], day: date | None = None, db=None, *,
         include_organization: bool = True,
     ) -> str:
+        view = self._active_read.get()
+        if view is None or (db is not None and db is not view.db):
+            with self.read_view(utc_now(), db) as view:
+                return self.day_key(groups, day, view.db, include_organization=include_organization)
+        db = view.db
         identity = {
             "conversations": [self.group_key(group, db) for group in groups if group.ready],
             "prompt": DAY_PROMPT_VERSION,
@@ -342,11 +418,13 @@ class Recaps:
     def guard(
         self, day: date, now: datetime, groups: list[Conversation],
     ) -> Callable[[sqlite3.Connection], None]:
-        expected = {self.group_key(group) for group in groups if group.ready}
+        with self.read_view(now) as view:
+            expected = {self.group_key(group, view.db) for group in groups if group.ready}
 
         def check(db):
-            current = self.for_day(self.groups(now, db), day)
-            actual = {self.group_key(group, db) for group in current if group.ready}
+            with self.read_view(now, db) as view:
+                current = self.for_day(view.groups, day)
+                actual = {self.group_key(group, db) for group in current if group.ready}
             # New independent recordings can join the next recap. Corrections,
             # deletion or regrouping of selected evidence must still reject it.
             if not expected <= actual:
@@ -376,17 +454,22 @@ class Recaps:
     def cached(self, day: date, now: datetime, groups: list[Conversation] | None = None) -> dict:
         memory = self.memory
         start, end = memory.day_window(day)
-        groups = self.for_day(self.groups(now) if groups is None else groups, day)
-        row = memory.store.diary(day.isoformat())
+        with self.read_view(now) as view:
+            groups = self.for_day(view.groups if groups is None else groups, day)
+            row = memory.store.diary(day.isoformat(), view.db)
+            stale = bool(row and row["fingerprint"] != self.day_key(groups, day, view.db))
         if row:
             result = json.loads(row["content"])
-            stale = row["fingerprint"] != self.day_key(groups, day=day)
-            pending_ids = {r["id"] for g in groups if not g.ready for r in g.sources}
-            if any(source["id"] in pending_ids for source in result["sources"]):
+            ready_rows = {r["id"]: r for g in groups if g.ready for r in g.sources}
+            members = {key for source in result["sources"]
+                       for key in source.get("source_ids", [source["id"]])}
+            if not members <= ready_rows.keys():
                 # Late speech or a related upload can reopen selected evidence.
-                # Hide its old interpretation while that group is still pending.
+                # Changing timezone can also move that evidence to another day.
                 result.update(summary=None, sources=[], output_id=None, evidence=None,
-                              included_through=None, no_recap_content=False)
+                              included_through=None, no_recap_content=False,
+                              timezone=memory.settings.timezone)
+            self.refresh_playback(result["sources"], ready_rows)
             # Preserve the generation-time cutoff; live pending counts are separate.
             return result | self.status(groups) | {
                 "included_through": result.get("included_through"), "stale": stale,
@@ -399,14 +482,22 @@ class Recaps:
             "included_through": None,
         }
 
+    @staticmethod
+    def refresh_playback(sources, rows):
+        for source in sources:
+            ids = source.get("source_ids", [source["id"]])
+            if any(not rows[key]["audio_available"] for key in ids):
+                source["audio_available"] = False
+                if source.get("reference_type") == "recording_transcription":
+                    source["audio_availability"] = "removed"
+                elif not transcript_import(source.get("source_kind", "")):
+                    source["audio_availability"] = "expired"
+
     async def observe(self) -> None:
         """Backfill voice observations used for live pause detection and speaker grouping."""
         store = self.memory.store
-        for row in store.recap_snapshot()["rows"]:
-            if (manual_upload(row) or transcript_import(row["source_kind"])
-                    or row["state"] != "done" or activity(row)):
-                continue
-            if row["audio_available"] and await asyncio.to_thread(store.has_audio, row["id"]):
+        for row in await asyncio.to_thread(store.pending_recap_activity):
+            if await asyncio.to_thread(store.has_audio, row["id"]):
                 data = await asyncio.to_thread(store.read_audio, row["id"])
                 value = await asyncio.to_thread(analyze_voice, data)
                 store.save_recap_activity(row["id"], row["digest"], value)
@@ -565,7 +656,7 @@ class Recaps:
             if single_recording_candidate:
                 method = getattr(memory.inference, "summarize_complete_recording_traced", None)
                 if method is not None:
-                    direct = await method(sources[0], purpose)
+                    direct = await method(sources[0], purpose, keep_valid_draft=True)
                     if direct is not None:
                         summary, direct_trace = direct
             if direct_trace is None:
@@ -589,8 +680,8 @@ class Recaps:
                 if coherence_trace is not None:
                     coherence_trace.append(review)
             elif summary != NO_CONTENT and hasattr(memory.inference, "cohere_completed_summary"):
-                summary, review = await memory.inference.cohere_completed_summary(
-                    sources, summary, purpose,
+                summary, review = await review_recap_draft(
+                    memory.inference.cohere_completed_summary, sources, summary, purpose,
                 )
                 summary = validate_citations(summary, sources).strip()
                 if summary != NO_CONTENT and not any(s["id"].lower() in summary.lower()
@@ -628,37 +719,39 @@ class Recaps:
             expected = self.group_key(group)
 
             def guard(db, expected=expected):
-                current = self.groups(now, db)
-                if not any(g.ready and self.group_key(g, db) == expected for g in current):
-                    raise EvidenceChanged("Conversation changed during preparation")
+                with self.read_view(now, db) as view:
+                    if not any(g.ready and self.group_key(g, db) == expected for g in view.groups):
+                        raise EvidenceChanged("Conversation changed during preparation")
 
             await self.prepare_group(group, guard)
 
     def can_reuse_prose(self, day: date, now: datetime) -> bool:
-        existing = self.memory.store.diary(day.isoformat())
-        if not existing:
-            return False
-        groups = self.for_day(self.groups(now), day)
-        prose_key = self.day_key(groups, day=day, include_organization=False)
-        return (existing["fingerprint"] in (self.day_key(groups, day=day), prose_key)
-                or json.loads(existing["content"]).get("prose_fingerprint") == prose_key)
+        with self.read_view(now) as view:
+            existing = self.memory.store.diary(day.isoformat(), view.db)
+            if not existing:
+                return False
+            groups = self.for_day(view.groups, day)
+            prose_key = self.day_key(groups, day=day, include_organization=False)
+            return (existing["fingerprint"] in (self.day_key(groups, day=day), prose_key)
+                    or json.loads(existing["content"]).get("prose_fingerprint") == prose_key)
 
     async def generate(
         self, day: date, now: datetime, *, force: bool = False, reuse_only: bool = False,
     ) -> dict:
         memory = self.memory
         start, end = memory.day_window(day)
-        groups = self.for_day(self.groups(now), day)
-        if force and any(not group.ready and any(source["text"] for source in group.sources)
-                         for group in groups):
-            raise EvidenceChanged("Transcribed recording evidence changed; retry the recap")
-        key = self.day_key(groups, day=day)
-        guard = self.guard(day, now, groups)
+        with self.read_view(now) as view:
+            groups = self.for_day(view.groups, day)
+            if force and any(not group.ready and any(source["text"] for source in group.sources)
+                             for group in groups):
+                raise EvidenceChanged("Transcribed recording evidence changed; retry the recap")
+            key = self.day_key(groups, day=day)
+            existing = memory.store.diary(day.isoformat(), view.db)
+            if not force and existing and existing["fingerprint"] == key:
+                return self.cached(day, now, groups)
+            prose_key = self.day_key(groups, day=day, include_organization=False)
+            guard = self.guard(day, now, groups)
         publication_guard = guard
-        existing = memory.store.diary(day.isoformat())
-        if not force and existing and existing["fingerprint"] == key:
-            return self.cached(day, now)
-        prose_key = self.day_key(groups, day=day, include_organization=False)
         previous = json.loads(existing["content"]) if existing else {}
         reuse = not force and existing and (
             existing["fingerprint"] == prose_key or previous.get("prose_fingerprint") == prose_key

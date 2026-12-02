@@ -7,6 +7,7 @@ struct TimelineRecordingGroups: View {
     var query = ""
     var zoneID = ""
     var tagID = ""
+    var archive = false
     var timeline: JSONValue = .null
     var onCorrect: (() -> Void)? = nil
     var onSelect: ((JSONValue) -> Void)? = nil
@@ -16,11 +17,12 @@ struct TimelineRecordingGroups: View {
         let _ = interfaceLocale
         ForEach(Array(groups.enumerated()), id: \.element["id"].text) { _, group in
             if !group["recording_id"].text.isEmpty {
-                MergedRecordingView(group: group, day: day, onCorrect: onCorrect)
+                MergedRecordingView(group: group, day: day, archive: archive, onCorrect: onCorrect)
             } else if group["recording_count"].integer == 1 && group["parallel_tracks"] != .bool(true) {
                 SourceList(sources: sourcesWithHints(group["sources"].array, timeline: timeline), showsDate: false, onCorrect: onCorrect, onSelect: onSelect)
             } else {
-                TimelineRecordingSession(group: group, day: day, query: query, zoneID: zoneID, tagID: tagID, timeline: timeline, onCorrect: onCorrect, onSelect: onSelect)
+                TimelineRecordingSession(group: group, day: day, query: query, zoneID: zoneID, tagID: tagID,
+                    archive: archive, timeline: timeline, onCorrect: onCorrect, onSelect: onSelect)
             }
         }
     }
@@ -32,6 +34,7 @@ private struct TimelineRecordingSession: View {
     var query = ""
     var zoneID = ""
     var tagID = ""
+    var archive = false
     var timeline: JSONValue = .null
     var onCorrect: (() -> Void)? = nil
     var onSelect: ((JSONValue) -> Void)? = nil
@@ -47,6 +50,14 @@ private struct TimelineRecordingSession: View {
     @State private var busy = false
     @State private var error: String?
 
+    private var groupQuery: [String: String] {
+        var fields = ["day": day, "q": query]
+        if !zoneID.isEmpty { fields["zone_id"] = zoneID }
+        if !tagID.isEmpty { fields["tag_id"] = tagID }
+        if archive { fields["archive"] = "true" }
+        return fields
+    }
+
     @Environment(\.locale) private var interfaceLocale
     var body: some View {
         let _ = interfaceLocale
@@ -57,9 +68,7 @@ private struct TimelineRecordingSession: View {
             if expanded && recording != .null {
                 MergedRecordingContentView(recording: recording,
                     audioPath: "v1/recording-groups/\(group["id"].text)/audio",
-                    audioQuery: ["day": day, "q": query, "version": recording["audio_version"].text]
-                        .merging(zoneID.isEmpty ? [:] : ["zone_id": zoneID]) { _, new in new }
-                        .merging(tagID.isEmpty ? [:] : ["tag_id": tagID]) { _, new in new },
+                    audioQuery: groupQuery.merging(["version": recording["audio_version"].text]) { _, new in new },
                     onRetry: { Task { await load(reset: true) } })
             } else if !chapters.isEmpty {
                 ForEach(Array(chapters.enumerated()), id: \.element["id"].text) { _, chapter in
@@ -97,7 +106,7 @@ private struct TimelineRecordingSession: View {
                 }
             }.padding(.vertical, 5)
         }
-        .task(id: "\(day).\(query).\(zoneID).\(tagID).\(expanded).\(model.archiveIdentity).\(model.archiveRevision).\(model.speakerRevision).\(group["recording_count"].integer)") {
+        .task(id: "\(day).\(query).\(zoneID).\(tagID).\(archive).\(expanded).\(model.archiveIdentity).\(model.archiveRevision).\(model.speakerRevision).\(group["recording_count"].integer)") {
             if expanded { await load(reset: true) }
         }
         .task(id: "\(day).\(query).\(zoneID).\(tagID).\(expanded).\(model.archiveIdentity).\(scenePhase).poll") {
@@ -124,10 +133,9 @@ private struct TimelineRecordingSession: View {
             let firstOffset = reset ? 0 : sources.count
             var incoming: [JSONValue] = [], result: JSONValue = .null
             for offset in stride(from: 0, to: count, by: 200) {
-                result = try await client.request("v1/recording-groups/\(group["id"].text)/sources", query: [
-                    "day": day, "q": query, "limit": "\(min(200, count - offset))", "offset": "\(firstOffset + offset)"
-                ].merging(zoneID.isEmpty ? [:] : ["zone_id": zoneID]) { _, new in new }
-                    .merging(tagID.isEmpty ? [:] : ["tag_id": tagID]) { _, new in new })
+                let page = ["limit": "\(min(200, count - offset))", "offset": "\(firstOffset + offset)"]
+                result = try await client.request("v1/recording-groups/\(group["id"].text)/sources",
+                    query: groupQuery.merging(page) { _, new in new })
                 guard !Task.isCancelled, requestID == token else { return }
                 incoming += result["items"].array
                 if firstOffset + incoming.count >= result["total"].integer || result["items"].array.isEmpty { break }

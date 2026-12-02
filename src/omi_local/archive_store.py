@@ -59,10 +59,16 @@ CREATE TABLE IF NOT EXISTS capture_gaps (
 class ArchiveStore:
     """SQLite helpers mixed into Store; paths remain controlled by the archive."""
 
-    def verify_sources(self, db: sqlite3.Connection, sources: list[dict]) -> None:
+    def verify_sources(
+        self, db: sqlite3.Connection, sources: list[dict], *, references_only: bool = False,
+    ) -> None:
         for source in sources:
             if source.get("reference_type") == "recording_transcription":
-                self._verify_recording_transcription_source(db, source)
+                text = self.recording_reference_text(db, source)
+                if not references_only and source.get("text") != text:
+                    raise EvidenceChanged(
+                        "Selected recording transcript changed; retry the request"
+                    )
                 continue
             current = db.execute(
                 "SELECT text,transcript_version,source_version FROM audio WHERE id=?",
@@ -84,9 +90,10 @@ class ArchiveStore:
             ):
                 raise EvidenceChanged("Recorded evidence changed; retry the request")
 
-    def _verify_recording_transcription_source(
+    def recording_reference_text(
         self, db: sqlite3.Connection, source: dict,
-    ) -> None:
+    ) -> str:
+        """Resolve the exact selected result and its original member revisions."""
         from fastapi import HTTPException
 
         from .merged_recordings import load_recording
@@ -103,7 +110,6 @@ class ArchiveStore:
         if (
             source.get("id") != recording_id
             or source.get("source_ids") != member_ids
-            or source.get("text") is None
         ):
             raise EvidenceChanged("Recording transcript membership changed; retry the request")
         fingerprint = source_fingerprint(recording)
@@ -127,9 +133,10 @@ class ArchiveStore:
             or source.get("input_fingerprint") != fingerprint
             or selection["pipeline_fingerprint"] != source.get("pipeline_fingerprint")
             or not variant
-            or variant["transcript"] != source["text"]
+            or variant["transcript"] is None
         ):
             raise EvidenceChanged("Selected recording transcript changed; retry the request")
+        return variant["transcript"]
 
     def runtime_settings(self) -> dict:
         with self.connect() as db:
@@ -254,7 +261,7 @@ class ArchiveStore:
             self.refresh_source_matches(db, audio_id)
             row = dict(db.execute("SELECT * FROM audio WHERE id=?", (audio_id,)).fetchone())
             self.invalidate_decision_sources(db, [audio_id], purge=False)
-            self._invalidate_diaries(db)
+            self._invalidate_diaries_for_sources(db, [audio_id])
         self._prune_files()
         return row
 
@@ -272,6 +279,28 @@ class ArchiveStore:
         db.execute("DELETE FROM diary")
         if purge_history:
             db.execute("DELETE FROM diary_versions")
+
+    def _invalidate_diaries_for_sources(
+        self, db: sqlite3.Connection, source_ids: Sequence[str], *, purge_history: bool = False,
+    ) -> None:
+        """Invalidate only daily recaps that depended on changed transcript sources."""
+        if not source_ids:
+            return
+        changed = json.dumps(list(dict.fromkeys(source_ids)))
+        for table in ("diary", "diary_versions"):
+            if table == "diary_versions" and not purge_history:
+                continue
+            db.execute(
+                "WITH changed AS (SELECT value FROM json_each(?)) "
+                f"DELETE FROM {table} WHERE (json_extract(content,'$.summary') IS NOT NULL AND "
+                "NOT EXISTS (SELECT 1 FROM json_each(json_extract(content,'$.sources')))) "
+                "OR EXISTS ("
+                "SELECT 1 FROM json_each(json_extract(content,'$.sources')) AS source "
+                "WHERE json_extract(source.value,'$.id') IN (SELECT value FROM changed) "
+                "OR EXISTS (SELECT 1 FROM json_each(json_extract(source.value,'$.source_ids')) "
+                "AS member WHERE member.value IN (SELECT value FROM changed)))",
+                (changed,),
+            )
 
     def _prune_files(self, audio_paths: Sequence[str] = ()) -> None:
         # Commit logical removal first. A separate writer transaction excludes backup
@@ -501,7 +530,7 @@ class ArchiveStore:
             # Answers may repeat this recording's content; derived conversation is removed too.
             db.execute("DELETE FROM chat_messages")
             db.execute("DELETE FROM chat_sessions")
-            self._invalidate_diaries(db, purge_history=True)
+            self._invalidate_diaries_for_sources(db, [key], purge_history=True)
             self.purge_diagnostics(db)
         self._prune_files([row["path"]])
         return True
@@ -560,8 +589,9 @@ class ArchiveStore:
                     db.execute("DELETE FROM chat_sessions")
             if removed_transcripts:
                 self.purge_diagnostics(db)
-            if removed_audio or removed_transcripts:
-                self._invalidate_diaries(db, purge_history=True)
+                self._invalidate_diaries_for_sources(
+                    db, removed_transcripts, purge_history=True,
+                )
         # Also retry removals whose object store was unavailable on an earlier pass.
         self._prune_files(removed_audio)
         return {

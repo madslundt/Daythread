@@ -517,7 +517,10 @@ async def test_daily_fastpath_repairs_missing_citation_or_subject_heading(
 
 
 @pytest.mark.anyio
-async def test_complete_recording_refuses_unvalidated_coherence_edit_after_repair(tmp_path):
+@pytest.mark.parametrize("keep_valid_draft", [False, True])
+async def test_complete_recording_refuses_unvalidated_coherence_edit_after_repair(
+    tmp_path, keep_valid_draft,
+):
     source_id = str(uuid4())
     _, source = full_recording("The original supports one factual note.", source_id)
     settings = Settings(data_dir=tmp_path, summary_language="en", _env_file=None)
@@ -538,8 +541,15 @@ async def test_complete_recording_refuses_unvalidated_coherence_edit_after_repai
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         inference = Inference(settings, client)
-        with pytest.raises(InferenceError, match="coherence review failed validation"):
-            await inference.summarize_complete_recording_traced(source, "conversation notes")
+        if keep_valid_draft:
+            result, trace = await inference.summarize_complete_recording_traced(
+                source, "conversation notes", keep_valid_draft=True,
+            )
+            assert result == draft and trace["model_calls"] == 3
+            assert trace["coherence_review"]["status"] == "kept_draft"
+        else:
+            with pytest.raises(InferenceError, match="coherence review failed validation"):
+                await inference.summarize_complete_recording_traced(source, "conversation notes")
 
     assert len(requests) == 3  # Draft, editor, then one bounded validation repair.
 

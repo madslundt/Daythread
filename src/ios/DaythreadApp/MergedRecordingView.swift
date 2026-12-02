@@ -4,6 +4,7 @@ import OmiCore
 struct MergedRecordingView: View {
     let group: JSONValue
     let day: String
+    var archive = false
     var onCorrect: (() -> Void)?
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
@@ -63,7 +64,7 @@ struct MergedRecordingView: View {
         let requested = identity, token = UUID()
         requestID = token
         do {
-            let result = try await model.client().request("v1/recordings/\(recordingID)")
+            let result = try await model.client().request("v1/recordings/\(recordingID)", query: archive ? ["archive": "true"] : [:])
             guard !Task.isCancelled, requested == identity, requestID == token else { return }
             recording = result; error = nil
         } catch {

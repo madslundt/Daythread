@@ -316,8 +316,8 @@ class Memory:
         if not days:
             return []
         now = utc_now()
-        groups = self.recaps.groups(now)
-        return [self.recaps.cached(day, now, groups) for day in days]
+        with self.recaps.read_view(now) as view:
+            return [self.recaps.cached(day, now, view.groups) for day in days]
 
     async def recap(
         self, day: date, tag_id=None, zone_id=None, expected_fingerprint=None,
@@ -341,7 +341,7 @@ class Memory:
                 return await self.recaps.generate(day, utc_now())
 
     def timeline(self) -> dict:
-        snapshot = self.store.recap_snapshot()
+        snapshot = self.store.timeline_snapshot()
         return meeting_timeline(snapshot, utc_now()) | {
             "capture_gaps": snapshot["gaps"],
         }

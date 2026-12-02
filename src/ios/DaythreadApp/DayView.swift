@@ -9,19 +9,21 @@ struct DayView: View {
     private let selection: Binding<Date?>?
     private var selectedDateBinding: Binding<Date?> { selection ?? $localSelectedDate }
     private var selectedDate: Date? { selectedDateBinding.wrappedValue }
-    private enum Destination: Hashable { case rewind, chat(String), chatWeek(String, String), chatRange(String), questions(String) }
+    private enum Destination: Hashable { case rewind, questions(String) }
     @State private var destination: Destination?
     private enum Sheet: Identifiable {
-        case importAudio, filters, source(SourceSelection)
+        case importAudio, filters, prepare, source(SourceSelection)
         var id: String {
             switch self {
             case .importAudio: return "import-audio"
             case .filters: return "filters"
+            case .prepare: return "prepare"
             case .source(let selection): return "source-\(selection.id)"
             }
         }
     }
     @State private var sheet: Sheet?
+    @State private var dayChat: DayChatContext?
     @State private var recap: JSONValue = .null
     @State private var recordingGroups: [JSONValue] = []
     @State private var timeline: JSONValue = .null
@@ -52,7 +54,9 @@ struct DayView: View {
     @State private var contentLanguageScope = ""
     @State private var requestedTopic: RecapTopicRequest?
     @State private var preparedTopicRequestID: UUID?
-    @State private var readingRecap = false
+    @State private var showingShortRecap = false
+    @State private var showingFollowThrough = false
+    private static let recapContentAnchor = "day.recap.content"
     private static let topicListAnchor = "day.recap.topics"
     private static let entriesAnchor = "day.entries"
 
@@ -67,12 +71,21 @@ struct DayView: View {
     private var diary: DiaryCalendar { DiaryCalendar(timeZone: TimeZone(identifier: model.serverTimeZoneIdentifier ?? "") ?? .current) }
     private var day: Date { selectedDate ?? model.now }
     private var dayKey: String { diary.dayKey(day) }
+    private var archive: Bool { dayKey != diary.dayKey(model.now) }
+    private var recordingQuery: [String: String] {
+        var fields = filterQuery
+        if archive { fields["archive"] = "true" }
+        return fields
+    }
     private var scopeKey: String {
         let values = [model.archiveIdentity, model.archiveRevision, dayKey, filters.identity,
                       String(zones.first { $0.id == zoneID }?.version ?? 0), tagRevision, String(membershipRevision)]
         return try! JSONEncoder().encode(values).base64EncodedString()
     }
-    private var cacheKey: String { model.archiveIdentity + ".day-content.v2." + scopeKey + "." + Data(query.utf8).base64EncodedString() }
+    private var cacheKey: String {
+        let mode = archive ? "archive.\(scopeKey)" : scopeKey
+        return model.archiveIdentity + ".day-content.v2." + mode + "." + Data(query.utf8).base64EncodedString()
+    }
     private var currentRecap: JSONValue { loadedScope == scopeKey ? recap : .null }
     private var currentGroups: [JSONValue] { loadedRecordingKey == cacheKey ? recordingGroups : [] }
     private var currentFocus: RecapTopicFocus? { recapFocusScope == scopeKey ? recapFocus : nil }
@@ -89,18 +102,12 @@ struct DayView: View {
             Section {
                 DayCalendarPicker(selectedDate: selectedDateBinding)
             }
-            if filters.isFiltered {
-                DayFilterSection(scope: filters, tags: tags, zones: zones, open: { sheet = .filters }, clear: { tagID = ""; zoneID = "" })
-            }
+            DayFilterSection(scope: filters, tags: tags, zones: zones, open: { sheet = .filters }, clear: { tagID = ""; zoneID = "" })
             if cached && loadedRecordingKey == cacheKey {
                 Label(L10n.text("Saved on this iPhone · pull to refresh"), systemImage: "internaldrive")
                     .font(.caption).foregroundStyle(.secondary).editorialRow()
             }
             recapSection(scroll: scroll)
-            DayAtGlanceSections(day: dayKey, topicSources: currentFocus?.sourceIDs, topicPassages: currentFocus?.passages ?? [],
-                topicVersions: currentFocus?.versions ?? [:], filters: filters, topicTitle: currentFocus?.displayTitle ?? currentFocus?.title,
-                contentLanguage: currentContentLanguage, compact: true)
-                .id(scopeKey + (currentFocus?.id ?? "day"))
             Section {
                 if total > 0 || !query.isEmpty || !zoneID.isEmpty || !tagID.isEmpty {
                     HStack(spacing: 10) {
@@ -122,7 +129,7 @@ struct DayView: View {
                 }
                 TimelineRecordingGroups(
                     groups: currentGroups, day: dayKey, query: query, zoneID: zoneID, tagID: tagID,
-                    timeline: timeline,
+                    archive: archive, timeline: timeline,
                     onCorrect: { Task { await reloadMembership() } },
                     onSelect: { sheet = .source(SourceSelection(source: $0)) }
                 ).id(scopeKey + query)
@@ -131,7 +138,7 @@ struct DayView: View {
                 }
             } header: {
                 HStack {
-                    Text(L10n.text("Day entries"))
+                    Text(L10n.text("Day recordings"))
                     if loadedRecordingKey == cacheKey && total > 0 { Text("\(total)").monospacedDigit() }
                 }.id(Self.entriesAnchor)
             }
@@ -140,10 +147,17 @@ struct DayView: View {
                 Button { destination = .questions(dayKey) } label: {
                     Label(L10n.text("Questions"), systemImage: "questionmark.bubble")
                 }.accessibilityIdentifier("day.questions")
-                DisclosureGroup(L10n.text("Follow through")) {
+                DisclosureGroup(L10n.text("Follow through"), isExpanded: $showingFollowThrough) {
                     InboxLink()
                     NavigationLink { LabelsView() } label: { Label(L10n.text("People & projects"), systemImage: "person.2") }
                 }
+            }
+            if showingFollowThrough {
+                DayAtGlanceSections(day: dayKey, topicSources: currentFocus?.sourceIDs,
+                    topicPassages: currentFocus?.passages ?? [], topicVersions: currentFocus?.versions ?? [:],
+                    filters: filters, topicTitle: currentFocus?.displayTitle ?? currentFocus?.title,
+                    contentLanguage: currentContentLanguage, compact: true)
+                    .id(scopeKey + (currentFocus?.id ?? "day"))
             }
             if !filters.isFiltered && (!dayMeetings.isEmpty || !dayMarkers.isEmpty || timelineError != nil) {
                 Section {
@@ -164,6 +178,7 @@ struct DayView: View {
             }
         }
         .listStyle(.insetGrouped).omiScreen()
+        .safeAreaInset(edge: .bottom, spacing: 0) { dayChatLauncher }
         .navigationTitle(diary.dayTitle(day, relativeTo: model.now, template: "d MMMM"))
         .navigationBarTitleDisplayMode(.large)
         .toolbar {
@@ -171,23 +186,21 @@ struct DayView: View {
                 Button { sheet = .importAudio } label: { Image(systemName: "plus") }
                     .accessibilityLabel(L10n.text("Add audio")).accessibilityIdentifier("day.import")
                 Menu {
-                    Button { sheet = .filters } label: { Label(L10n.text("Filters"), systemImage: "line.3.horizontal.decrease") }
-                        .accessibilityIdentifier("day.filters")
+                    Button { sheet = .prepare } label: {
+                        Label(L10n.text("Prepare for a conversation"), systemImage: "text.bubble")
+                    }
                     if model.canRewind {
                         Button { model.checkpoint(); destination = .rewind } label: { Label(L10n.text("Rewind"), systemImage: "gobackward.10") }
                             .accessibilityIdentifier("day.rewind")
                     }
                     NavigationLink { InboxView() } label: { Label(L10n.text("Open inbox"), systemImage: "tray") }
-                } label: { Image(systemName: filters.isFiltered ? "line.3.horizontal.decrease.circle.fill" : "ellipsis.circle") }
+                } label: { Image(systemName: "ellipsis.circle") }
                     .accessibilityLabel(L10n.text("Day tools")).accessibilityIdentifier("day.tools")
             }
         }
         .navigationDestination(item: $destination) { value in
             switch value {
             case .rewind: RewindView()
-             case .chat(let selectedDay): ChatView(initialScope: .day(selectedDay)).id(selectedDay)
-            case .chatWeek(let start, let end): ChatView(initialScope: .range(start, end)).id(start + end)
-            case .chatRange(let day): ChatView(initialScope: .range(day, day), chooseDateRange: true).id(day)
             case .questions(let selectedDay): DayQuestionsView(day: selectedDay).id(model.archiveIdentity + selectedDay)
             }
         }
@@ -197,9 +210,14 @@ struct DayView: View {
             case .filters:
                 DayRecordingFilters(tagID: $tagID, zoneID: $zoneID, tags: tags, zones: zones, tagError: tagError, zoneError: zoneError,
                     onDirectoriesChanged: { Task { await loadTags(); await loadZones() } })
+            case .prepare: ConversationPrepView()
             case .source(let selection):
                 SourceDetail(source: selection.source, onCorrect: { Task { await reloadMembership() } })
             }
+        }
+        .sheet(item: $dayChat) { context in
+            NavigationStack { ChatView(dayContext: context) }
+                .presentationDragIndicator(.visible)
         }
         .task(id: model.archiveIdentity + model.archiveRevision) {
             async let zones: Void = loadZones()
@@ -207,8 +225,8 @@ struct DayView: View {
             _ = await (zones, tags)
         }
         .onChange(of: model.archiveIdentity) { _, _ in zones = []; zoneID = ""; tags = []; tagID = ""; tagRevision = ""; requestedTopic = nil }
-        .onChange(of: dayKey) { _, _ in requestedTopic = nil; readingRecap = false }
-        .onChange(of: filters.identity) { _, _ in requestedTopic = nil; readingRecap = false }
+        .onChange(of: dayKey) { _, _ in requestedTopic = nil; showingShortRecap = false; showingFollowThrough = false }
+        .onChange(of: filters.identity) { _, _ in requestedTopic = nil; showingShortRecap = false }
         .task(id: cacheKey) {
             if !query.isEmpty { do { try await Task.sleep(for: .milliseconds(300)) } catch { return } }
             await load()
@@ -225,7 +243,7 @@ struct DayView: View {
             guard let request = requestedTopic, preparedTopicRequestID != request.id,
                   !currentRecap["summary"].text.isEmpty else { return }
             // List can instantiate this stable row before the nested topic anchors exist.
-            scroll.scrollTo(Self.topicListAnchor, anchor: .top)
+            scroll.scrollTo(Self.recapContentAnchor, anchor: .top)
             preparedTopicRequestID = request.id
         }
         .onDisappear { requestID = UUID() }
@@ -239,13 +257,7 @@ struct DayView: View {
         let hasTopics = recapTopics.contains { $0.original.title != nil } ||
             !RecapOriginalTopics.topics(sources: recap["sources"].array.map(\.originalTopicSource)).isEmpty
         let hasContent = !summary.isEmpty || hasTopics
-        let introduction = recapTopics.filter { $0.original.title == nil }.map(\.original.text).joined(separator: "\n\n")
         Section(filters.isFiltered ? L10n.text("Filtered recap") : L10n.text("Day summary")) {
-            if !filters.isFiltered {
-                DayRecapOverview(day: dayKey, onTopic: { requestedTopic = RecapTopicRequest(title: $0) },
-                    introduction: introduction, hasDetailedRecap: !summary.isEmpty)
-                    .id(model.archiveIdentity + model.archiveRevision + dayKey)
-            }
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 24) { dayJumps(scroll: scroll, hasTopics: hasTopics) }
                 VStack(alignment: .leading, spacing: 10) { dayJumps(scroll: scroll, hasTopics: hasTopics) }
@@ -260,24 +272,12 @@ struct DayView: View {
             if loadedScope != scopeKey || (loading && recap == .null) {
                 ProgressView(filters.isFiltered ? L10n.text("Loading filtered recap…") : L10n.text("Bringing your day together…"))
             }
-            if !hasContent && ["queued", "running"].contains(recap["generation_state"].text) { ProgressView(L10n.text("Preparing a recap for the selected filters…")) }
-            if !summary.isEmpty {
-                DisclosureGroup(L10n.text("Read the detailed recap"), isExpanded: $readingRecap) {
-                    if readingRecap {
-                        if filters.isFiltered { detailedRecapText(summary) }
-                        else { SummaryTranslationView(output: recap, renderedContent: { translation, showing in
-                            detailedRecapText(showing ? translation?["text"].text ?? summary : summary)
-                        }) }
-                    }
-                }
-            } else if !hasContent && recap != .null && recapError == nil && !["queued", "running", "failed"].contains(recap["generation_state"].text),
-                      filters.isFiltered || recapEmptyMessage != L10n.text("No recap yet") {
-                Text(recapEmptyMessage).font(.subheadline).foregroundStyle(.secondary)
+            if recap["stale"] == .bool(true) && !filters.isFiltered {
+                Text(L10n.text("New or changed evidence is available. This recap will update automatically."))
+                    .font(.caption).foregroundStyle(Theme.accent)
             }
-        }
-        chatSection
-        if hasTopics {
-            Section(L10n.text("Topics")) {
+            if !hasContent && ["queued", "running"].contains(recap["generation_state"].text) { ProgressView(L10n.text("Preparing a recap for the selected filters…")) }
+            if hasContent {
                 RecapContentView(recap: recap, day: dayKey, onCorrect: { Task { await reloadMembership() } }, emptyMessage: recapEmptyMessage, filters: filters,
                     onFocusChange: { value in if scopeKey == focusedScope { recapFocus = value; recapFocusScope = focusedScope } },
                     onContentLanguageChange: { value in if scopeKey == focusedScope { contentLanguage = value; contentLanguageScope = focusedScope } },
@@ -286,19 +286,28 @@ struct DayView: View {
                         guard scopeKey == focusedScope else { return }
                         withAnimation(.easeInOut(duration: 0.2)) { scroll.scrollTo(id, anchor: .top) }
                         requestedTopic = nil; preparedTopicRequestID = nil
-                    }, todayView: true)
+                    }, todayView: true, topicsAnchor: hasTopics ? Self.topicListAnchor : nil)
                     .id(scopeKey + recap["scope_fingerprint"].text + recap["output_id"].text + recap["summary"].text)
-                    .id(Self.topicListAnchor)
+                    .id(Self.recapContentAnchor)
+            } else if recap != .null && recapError == nil && !["queued", "running", "failed"].contains(recap["generation_state"].text) {
+                Text(recapEmptyMessage).font(.subheadline).foregroundStyle(.secondary)
             }
         }
         if recap != .null {
             Section {
                 DisclosureGroup(L10n.text("About this recap")) {
-                    if !filters.isFiltered { RecapTemplateControl(day: dayKey, onGenerated: { Task { await reloadMembership() } }) }
+                    if !filters.isFiltered {
+                        RecapTemplateControl(day: dayKey, onGenerated: { Task { await reloadMembership() } })
+                        DisclosureGroup(L10n.text("Saved recap"), isExpanded: $showingShortRecap) {
+                            if showingShortRecap {
+                                DayRecapOverview(day: dayKey, onTopic: { requestedTopic = RecapTopicRequest(title: $0) })
+                                    .id(scopeKey)
+                            }
+                        }
+                    }
                     if !filters.isFiltered && !recap["summary"].text.isEmpty {
                         NavigationLink { RecapHistoryView(day: dayKey) } label: { Label(L10n.text("Saved versions & export"), systemImage: "clock.arrow.circlepath") }
                     }
-                    if recap["stale"] == .bool(true) { Text(L10n.text("New or changed evidence is available. This recap will update automatically.")).font(.caption).foregroundStyle(Theme.accent) }
                     if let included = AppModel.date(recap["included_through"].text) {
                         Text(L10n.text("Includes transcribed recordings through \(diary.label(included, template: "d MMM HHmm")).")).font(.caption)
                     }
@@ -318,31 +327,22 @@ struct DayView: View {
         if hasTopics {
             Button(L10n.text("Topics")) { scroll.scrollTo(Self.topicListAnchor, anchor: .top) }
         }
-        Button(L10n.text("Day entries")) { scroll.scrollTo(Self.entriesAnchor, anchor: .top) }
+        Button(L10n.text("Day recordings")) { scroll.scrollTo(Self.entriesAnchor, anchor: .top) }
     }
 
-    private func detailedRecapText(_ text: String) -> some View {
-        ChatMarkdownText(content: RecapPresentation.readingText(text))
-            .environment(\.openURL, OpenURLAction { _ in .discarded })
-    }
-
-    private var chatSection: some View {
-        let week = diary.dateRange(for: .week, containing: day)
-        return Section(L10n.text("Ask Daythread")) {
-            Button { destination = .chat(dayKey) } label: {
-                Label(L10n.text("This day"), systemImage: "bubble.left.and.bubble.right")
-            }.accessibilityIdentifier("day.chat").accessibilityLabel(L10n.text("Chat with this day"))
-            Button { destination = .chatWeek(diary.dayKey(week.lowerBound), diary.dayKey(week.upperBound)) } label: {
-                Label(L10n.text("This week"), systemImage: "calendar")
-            }.accessibilityLabel(L10n.text("Chat with this week"))
-            Button { destination = .chatRange(dayKey) } label: {
-                Label(L10n.text("Date range"), systemImage: "calendar.badge.clock")
-            }.accessibilityLabel(L10n.text("Chat with a date range"))
-            if filters.isFiltered {
-                Text(L10n.text("Chat uses all entries in the chosen period, regardless of these filters."))
-                    .font(.caption).foregroundStyle(.secondary)
-            }
+    private var dayChatLauncher: some View {
+        Button { dayChat = DayChatContext(day: dayKey, filtered: filters.isFiltered) } label: {
+            Image(systemName: "bubble.left.and.bubble.right")
+                .font(.title3.weight(.semibold))
+                .frame(width: 56, height: 56)
+                .foregroundStyle(Theme.onAccent)
+                .background(Theme.accent, in: Circle())
+                .shadow(color: .black.opacity(0.16), radius: 6, y: 3)
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel(L10n.text("Ask Daythread")).accessibilityIdentifier("day.chat")
+        .padding(.trailing, 20).padding(.bottom, 10)
+        .frame(maxWidth: .infinity, alignment: .trailing)
     }
 
     private var recapEmptyMessage: String {
@@ -451,7 +451,7 @@ struct DayView: View {
         do {
             var incoming: [JSONValue] = [], result: JSONValue = .null
             for offset in stride(from: 0, to: limit, by: 200) {
-                result = try await client.request("v1/recording-groups", query: ["day": day, "q": search, "limit": "\(min(200, limit - offset))", "offset": "\(offset)"].merging(filterQuery) { _, new in new })
+                result = try await client.request("v1/recording-groups", query: ["day": day, "q": search, "limit": "\(min(200, limit - offset))", "offset": "\(offset)"].merging(recordingQuery) { _, new in new })
                 guard current(key, token) else { return }
                 incoming += result["items"].array
                 if incoming.count >= result["total"].integer || result["items"].array.isEmpty { break }
@@ -475,7 +475,7 @@ struct DayView: View {
         requestID = token; loading = true; error = nil
         defer { if requestID == token { loading = false } }
         do {
-            let result = try await model.client().request("v1/recording-groups", query: ["day": dayKey, "q": query, "limit": "30", "offset": "\(offset)"].merging(filterQuery) { _, new in new })
+            let result = try await model.client().request("v1/recording-groups", query: ["day": dayKey, "q": query, "limit": "30", "offset": "\(offset)"].merging(recordingQuery) { _, new in new })
             guard current(key, token) else { return }
             let known = Set(recordingGroups.map { $0["id"].text })
             recordingGroups += result["items"].array.filter { !known.contains($0["id"].text) }

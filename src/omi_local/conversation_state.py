@@ -83,16 +83,20 @@ def quiet_runs(quiet: list, blockers: list) -> list:
     return result
 
 
+def meeting_devices(events: list[dict]) -> set:
+    return {json.loads(event.get("hint_policy", "{}")).get(
+        "meeting_capture_device_id", event["device_id"],
+    ) for event in events
+               if event["action"] == "meeting_toggle"}
+
+
 def meeting_timeline(snapshot: dict, now: datetime) -> dict:
     """Replay meeting intent with the same recorded-quiet evidence as live recaps.
 
     Absence of uploads is unknown, never silence. Imports and receipt-timed
     webhooks cannot establish continuity on the device that started a meeting.
     """
-    devices = {json.loads(event.get("hint_policy", "{}")).get(
-        "meeting_capture_device_id", event["device_id"],
-    ) for event in snapshot["events"]
-               if event["action"] == "meeting_toggle"}
+    devices = meeting_devices(snapshot["events"])
     observed = {}
     settled = stamp(now - timedelta(seconds=30))
     for device in devices:
@@ -291,10 +295,12 @@ def finished_file(row: dict) -> bool:
     return manual_upload(row) or transcript_import(row.get("source_kind", ""))
 
 
-def recordings(snapshot: dict, now: datetime, quiet_seconds: int) -> list[Conversation]:
+def recordings(
+    snapshot: dict, now: datetime, quiet_seconds: int, *, timeline: dict | None = None,
+) -> list[Conversation]:
     timestamp = stamp(now)
     result = []
-    timeline = meeting_timeline(snapshot, now)
+    timeline = timeline if timeline is not None else meeting_timeline(snapshot, now)
     for row in snapshot["rows"]:
         if not finished_file(row):
             continue

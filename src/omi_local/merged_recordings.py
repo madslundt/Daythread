@@ -371,7 +371,8 @@ def merged_recording_routes(memory: Callable[[], Memory]) -> APIRouter:
                 raise HTTPException(404, "Recording transcript unavailable")
             return result
 
-    @router.api_route("/{recording_id}/audio", methods=["GET", "HEAD"])
+    @router.get("/{recording_id}/audio")
+    @router.head("/{recording_id}/audio")
     def audio(recording_id: UUID, request: Request) -> Response:
         store = memory().store
         return audio_response(store, load_recording(store, str(recording_id)), request)

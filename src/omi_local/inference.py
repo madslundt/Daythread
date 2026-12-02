@@ -485,7 +485,7 @@ class Inference(Transcription, InferenceUsage, StructuredGeneration):
         self, sources: list[dict], purpose: str, *, original_sources: list[dict] | None = None,
     ) -> tuple[str, dict]:
         from .daily_synthesis import summarize_daily
-        from .summary_coherence import NO_CONTENT as COHERENCE_NO_CONTENT
+        from .summary_coherence import review_recap_draft
         # Resolve from original speech before planning on generated notes. All topic
         # writers share this request-local choice, without changing saved preferences.
         originals = original_sources if original_sources is not None else sources
@@ -503,7 +503,7 @@ class Inference(Transcription, InferenceUsage, StructuredGeneration):
                 and sources[0].get("id") == originals[0].get("id")
                 and sources[0].get("citation_source_ids") == [originals[0].get("id")]):
             fastpath = await inference.summarize_complete_recording_traced(
-                originals[0], purpose, require_subject_headings=True,
+                originals[0], purpose, require_subject_headings=True, keep_valid_draft=True,
             )
         if fastpath is not None:
             result, trace = fastpath
@@ -518,7 +518,7 @@ class Inference(Transcription, InferenceUsage, StructuredGeneration):
                 inference, sources, purpose, original_sources=original_sources,
             )
         trace["map_cache_hits"] = map_cache.hits
-        if result == COHERENCE_NO_CONTENT:
+        if result == NO_CONTENT:
             trace["coherence_review"] = {
                 "status": "skipped", "skip_reason": "no_content", "model_calls": 0,
             }
@@ -528,8 +528,8 @@ class Inference(Transcription, InferenceUsage, StructuredGeneration):
                 "model_calls": 0,
             }
         else:
-            result, review = await inference.cohere_completed_summary(
-                original_sources, result, purpose,
+            result, review = await review_recap_draft(
+                inference.cohere_completed_summary, original_sources, result, purpose,
             )
             trace["coherence_review"] = review
             trace["model_calls"] += review["model_calls"]
@@ -537,6 +537,7 @@ class Inference(Transcription, InferenceUsage, StructuredGeneration):
 
     async def summarize_complete_recording_traced(
         self, source: dict, purpose: str, *, require_subject_headings: bool = False,
+        keep_valid_draft: bool = False,
     ) -> tuple[str, dict] | None:
         """Write one verified whole-recording source directly when its complete request fits."""
         if not isinstance(source, dict):
@@ -696,9 +697,13 @@ class Inference(Transcription, InferenceUsage, StructuredGeneration):
                     repaired, source_id, require_subject_headings,
                 )
 
-        reviewed, review = await inference.cohere_completed_summary(
-            [source], draft, purpose,
-        )
+        if keep_valid_draft:
+            from .summary_coherence import review_recap_draft
+            reviewed, review = await review_recap_draft(
+                inference.cohere_completed_summary, [source], draft, purpose,
+            )
+        else:
+            reviewed, review = await inference.cohere_completed_summary([source], draft, purpose)
         reviewed = self._validate_complete_recording_output(
             reviewed, source_id, require_subject_headings,
         )
@@ -1043,6 +1048,7 @@ class Inference(Transcription, InferenceUsage, StructuredGeneration):
         """Reconcile one complete draft against complete originals without silent truncation."""
         from .summary_coherence import (
             OUTPUT_BUDGET,
+            CoherenceReviewRejected,
             CoherenceValidationError,
             validate_edit,
         )
@@ -1085,9 +1091,7 @@ class Inference(Transcription, InferenceUsage, StructuredGeneration):
                     return edited, trace
                 except CoherenceValidationError as exc:
                     if attempt:
-                        raise InferenceError(
-                            "Completed summary coherence review failed validation"
-                        ) from exc
+                        raise CoherenceReviewRejected(trace, exc.code) from exc
                     repair = (
                         " The previous edit failed validation code " + exc.code + ". Return "
                         "one complete corrected summary with the required heading style, size, "

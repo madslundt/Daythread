@@ -98,6 +98,31 @@ public class CaptureCoreTest {
         assertEquals(1, outbox.pending().size()); assertTrue(outbox.hasPending()); assertEquals(1, outbox.pendingCount());
     }
     private Json receipt(Outbox.Item item) { return new Json(item.data().toString()).put("id", item.id()).put("state", "queued"); }
+    @Test public void storageCountTracksOpenWritersRecoveryAndReceipts() throws Exception {
+        File directory = temporary.newFolder();
+        int[] scans = {0};
+        File countedDirectory = new File(directory.getPath()) {
+            @Override public File[] listFiles() { scans[0]++; return super.listFiles(); }
+        };
+        Outbox outbox = new Outbox(countedDirectory);
+        outbox.bytes();
+        int initialScans = scans[0];
+        for (int i = 0; i < 2; i++) {
+            try (Outbox.Writer writer = outbox.begin(destination, "android-test", started.plusSeconds(i))) {
+                writer.append(new byte[32000], 0, 32000, new byte[]{1, 2, 3});
+                assertEquals(Arrays.stream(directory.listFiles()).mapToLong(File::length).sum(), outbox.bytes());
+            }
+            assertEquals(Arrays.stream(directory.listFiles()).mapToLong(File::length).sum(), outbox.bytes());
+        }
+        assertEquals(initialScans, scans[0]);
+        outbox = new Outbox(directory);
+        outbox.recover();
+        for (Outbox.Item item : outbox.pending()) {
+            outbox.acknowledge(item, receipt(item), "default");
+            assertEquals(Arrays.stream(directory.listFiles()).mapToLong(File::length).sum(), outbox.bytes());
+        }
+        assertEquals(0, outbox.bytes());
+    }
     @Test public void arbitrarySuccessWrongProfileAndWrongCaptureBoundsKeepOriginalAudio() throws Exception {
         Outbox outbox = new Outbox(temporary.newFolder());
         try (Outbox.Writer writer = outbox.begin(destination, "android-test", started)) { writer.append(new byte[640], 0, 640, null); }

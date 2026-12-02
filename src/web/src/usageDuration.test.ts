@@ -1,3 +1,4 @@
+import { initializeLanguage } from "./i18n";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { usageDuration } from "./usageDuration";
 
@@ -13,8 +14,9 @@ describe("usage durations", () => {
     expect(usageDuration(minutes)).toBe(expected);
   });
 
-  it("localizes duration units", () => {
+  it("localizes duration units", async () => {
     vi.stubGlobal("navigator", { languages: ["da-DK"] });
+    await initializeLanguage();
     expect(usageDuration(90)).toBe("1 t. 30 min.");
   });
 });

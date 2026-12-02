@@ -370,7 +370,8 @@ function SourceRow({
             {source.matches?.length ? <p className="caption">{t("Search excerpt · full transcript below. Timing covers the recording interval.")}</p> : null}
             <TranscriptTranslation
               key={`${source.id}:${currentSource.transcript_version || currentSource.source_version || ""}:${text}`}
-              sourceId={source.id} original={text} forceOriginal={!!reading.excluded.size}
+              sourceId={source.id} original={text} transcriptVersion={currentSource.transcript_version ?? undefined}
+              forceOriginal={!!reading.excluded.size}
               renderText={(value, translated) => translated ? <TranscriptTurns text={value} /> : <SourceTranscriptTurns
                 text={value} source={currentSource} reading={reading} fullTurns={turns}
                 onSeek={source.audio_available !== false && source.audio_availability !== "missing" ? topicPlayback.seekTo : undefined} />}

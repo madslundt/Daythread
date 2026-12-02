@@ -431,9 +431,8 @@ def test_translation_inference_uses_summary_route_and_translation_prompt(tmp_pat
     assert calls[0]["model"] == "translation-model"
     messages = calls[0]["messages"]
     assert "translat" in messages[0]["content"].lower()
-    task = json.loads(messages[1]["content"])
-    assert "da" in task["task"]
-    assert task["evidence"] == "Hello"
+    assert "language with code da" in messages[0]["content"]
+    assert messages[1] == {"role": "user", "content": "Hello"}
 
 
 def test_concurrent_clicks_coalesce_and_partial_failure_is_not_saved(client):

@@ -87,11 +87,55 @@ class SummarySelection:
         return resolve
 
 
-def recording_summary_translation_routes(get_memory: Callable[[], Memory]) -> APIRouter:
+def recording_summary_lookup(
+    app: Memory, scope: str, resource_id: str, summary_revision: str,
+    start_offset: int | None, end_offset: int | None, *, day: date | None = None,
+    q: str = "", zone_id: str | None = None, tag_id: str | None = None, archive: bool = False,
+) -> SummarySource:
+    def load(db):
+        if scope == "source":
+            from .service import public_source
+
+            row = app.store.get_audio(resource_id, db)
+            if not row or row["state"] != "done":
+                raise HTTPException(404, "Source unavailable")
+            return public_source(row), [resource_id]
+        if scope == "recording":
+            from .merged_recordings import load_recording
+
+            current = load_recording(app.store, resource_id, db)
+            return current.snapshot(partial=archive), [row["id"] for row in current.rows]
+
+        from .recording_groups import recording_groups
+
+        start, end = app.day_window(day)
+        try:
+            current = recording_groups(
+                app.store, start, end, q, 1, 0, group_id=resource_id, zone_id=zone_id,
+                tag_id=tag_id, archive=archive, playback=True, db=db,
+            )
+        except KeyError as exc:
+            raise HTTPException(404, "Recording group unavailable") from exc
+        return current.snapshot(), [row["id"] for row in current.rows]
+
+    return SummarySelection(summary_revision, start_offset, end_offset).lookup(load)
+
+
+def recording_summary_translation_routes(get_memory: Callable[[], Memory], enqueue) -> APIRouter:
     router = APIRouter()
 
-    async def translate(app, method, selection, load, language):
-        lookup = selection.lookup(load)
+    async def translate(method, job_id, scope, resource_id, selection, language, **filters):
+        start, end = selection.span or (None, None)
+        params = dict(
+            scope=scope, resource_id=str(resource_id), summary_revision=selection.revision,
+            start_offset=start, end_offset=end, **filters,
+        )
+        if method == "POST" and job_id:
+            return await run_in_threadpool(
+                enqueue, job_id, "recording_summary_translation", language=language, **params,
+            )
+        app = get_memory()
+        lookup = recording_summary_lookup(app, **params)
         if method == "POST":
             return await generate_summary_translation(app, lookup, language)
         result, _ = await run_in_threadpool(read_summary_translation, app, lookup, language)
@@ -101,35 +145,18 @@ def recording_summary_translation_routes(get_memory: Callable[[], Memory]) -> AP
     @router.post("/v1/transcripts/{source_id}/summary-translation")
     async def source(
         source_id: UUID, request: Request, selection: Annotated[SummarySelection, Depends()],
-        language: str | None = None,
+        language: str | None = None, job_id: UUID | None = None,
     ):
-        from .service import public_source
-
-        app = get_memory()
-
-        def load(db):
-            row = app.store.get_audio(str(source_id), db)
-            if not row or row["state"] != "done":
-                raise HTTPException(404, "Source unavailable")
-            return public_source(row), [str(source_id)]
-
-        return await translate(app, request.method, selection, load, language)
+        return await translate(request.method, job_id, "source", source_id, selection, language)
 
     @router.get("/v1/recordings/{recording_id}/summary-translation")
     @router.post("/v1/recordings/{recording_id}/summary-translation")
     async def recording(
         recording_id: UUID, request: Request, selection: Annotated[SummarySelection, Depends()],
-        language: str | None = None, archive: bool = False,
+        language: str | None = None, archive: bool = False, job_id: UUID | None = None,
     ):
-        from .merged_recordings import load_recording
-
-        app = get_memory()
-
-        def load(db):
-            current = load_recording(app.store, str(recording_id), db)
-            return current.snapshot(partial=archive), [row["id"] for row in current.rows]
-
-        return await translate(app, request.method, selection, load, language)
+        return await translate(request.method, job_id, "recording", recording_id, selection,
+                               language, archive=archive)
 
     @router.get("/v1/recording-groups/{group_id}/summary-translation")
     @router.post("/v1/recording-groups/{group_id}/summary-translation")
@@ -138,24 +165,12 @@ def recording_summary_translation_routes(get_memory: Callable[[], Memory]) -> AP
         selection: Annotated[SummarySelection, Depends()],
         language: str | None = None, q: Annotated[str, Query(max_length=200)] = "",
         zone_id: UUID | None = None, tag_id: UUID | None = None, archive: bool = False,
+        job_id: UUID | None = None,
     ):
-        from .recording_groups import recording_groups
-
-        app = get_memory()
-        start, end = app.day_window(day)
-
-        def load(db):
-            try:
-                current = recording_groups(
-                    app.store, start, end, q, 1, 0, group_id=str(group_id),
-                    zone_id=str(zone_id) if zone_id else None,
-                    tag_id=str(tag_id) if tag_id else None,
-                    archive=archive, playback=True, db=db,
-                )
-            except KeyError as exc:
-                raise HTTPException(404, "Recording group unavailable") from exc
-            return current.snapshot(), [row["id"] for row in current.rows]
-
-        return await translate(app, request.method, selection, load, language)
+        return await translate(
+            request.method, job_id, "group", group_id, selection, language, day=day, q=q,
+            zone_id=str(zone_id) if zone_id else None, tag_id=str(tag_id) if tag_id else None,
+            archive=archive,
+        )
 
     return router

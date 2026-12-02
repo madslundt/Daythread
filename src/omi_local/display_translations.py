@@ -12,7 +12,7 @@ from starlette.concurrency import run_in_threadpool
 from .display_translation_store import DisplayTranslationStore
 from .inference import InferenceError
 from .summary_translation_structure import gather, translate_structure
-from .translation import translation_targets
+from .translation import contains_translation_prompt, translation_targets
 
 
 class Boundary(BaseModel):
@@ -54,8 +54,12 @@ async def translate_batch(memory, body):
     async with memory.translation_lock:
         store = DisplayTranslationStore(memory)
         values, cached = await run_in_threadpool(store.load, refs, language)
-        missing = {value["content_key"]: value for value in values
-                   if value["content_key"] not in cached}
+        missing = {
+            value["content_key"]: value for value in values
+            if value["content_key"] not in cached or contains_translation_prompt(
+                cached[value["content_key"]], value["original_title"],
+            )
+        }
         translated = {}
         if missing:
             memory.settings.require_inference("llm")

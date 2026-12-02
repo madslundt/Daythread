@@ -9,6 +9,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import JSONResponse
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from .chat_context import generation_error
@@ -19,6 +20,7 @@ from .domain import EvidenceChanged, stamp, utc_now
 from .inference_errors import InferenceDisabled, InferenceUnavailable
 from .question_history import QuestionHistory
 from .question_records import historical_questions
+from .recording_summary_translation import SummarySelection, recording_summary_lookup
 from .recording_topics import topic_fingerprint
 from .scoped_recap_jobs import fingerprint, invalidate_changed, scoped, validate_result
 from .summary_templates import SummaryTemplate, selected, use_template
@@ -110,6 +112,27 @@ class SummaryTranslationParameters(Parameters):
     language: str | None = Field(default=None, max_length=35)
 
 
+class RecordingSummaryTranslationParameters(Parameters):
+    scope: Literal["source", "recording", "group"]
+    resource_id: UUID
+    summary_revision: str = Field(pattern=r"^[0-9a-f]{64}$")
+    language: str | None = Field(default=None, max_length=35)
+    start_offset: int | None = Field(default=None, ge=0)
+    end_offset: int | None = Field(default=None, ge=1)
+    day: date | None = None
+    q: str = Field(default="", max_length=200)
+    zone_id: UUID | None = None
+    tag_id: UUID | None = None
+    archive: bool = False
+
+    @model_validator(mode="after")
+    def valid_scope(self):
+        if (self.scope == "group") != (self.day is not None):
+            raise ValueError("Invalid generation parameters")
+        SummarySelection(self.summary_revision, self.start_offset, self.end_offset)
+        return self
+
+
 class MeetingParameters(Parameters):
     meeting_id: UUID
 
@@ -118,7 +141,7 @@ class GenerationRequest(Parameters):
     id: UUID
     kind: Literal[
         "rewind", "recap", "translation", "summary_translation", "meeting_recap", "wearable_action",
-        "chat",
+        "chat", "recording_summary_translation",
     ]
     parameters: dict
 
@@ -127,6 +150,7 @@ PARAMETERS = {
     "chat": ChatParameters,
     "rewind": RewindParameters, "recap": RecapParameters,
     "translation": TranslationParameters, "summary_translation": SummaryTranslationParameters,
+    "recording_summary_translation": RecordingSummaryTranslationParameters,
     "meeting_recap": MeetingParameters,
     "wearable_action": WearableParameters,
 }
@@ -189,7 +213,9 @@ class GenerationJobs(ChatJobs):
                 running += row["n"]
                 if not row["uses_llm"]:
                     continue
-                stage = ("translating" if row["kind"] in {"translation", "summary_translation"}
+                stage = ("translating" if row["kind"] in {
+                    "translation", "summary_translation", "recording_summary_translation",
+                }
                          else "summarizing")
                 stages[stage] = stages.get(stage, 0) + row["n"]
         for stage, count in self.memory.background_activity.copy().items():
@@ -214,7 +240,11 @@ class GenerationJobs(ChatJobs):
                 for progress in self.memory.background_progress.copy().values()
             ]
         return result | {"paused": paused} if not self.memory.settings.llm_enabled else result
-    def enqueue(self, body: GenerationRequest) -> dict:
+    def enqueue_translation(self, job_id: UUID, kind: str, **params) -> JSONResponse:
+        job = self.enqueue(GenerationRequest(id=job_id, kind=kind, parameters=params), notify=False)
+        return JSONResponse({key: job[key] for key in ("id", "state", "error")}, status_code=202)
+
+    def enqueue(self, body: GenerationRequest, *, notify: bool = True) -> dict:
         try:
             params = PARAMETERS[body.kind].model_validate(body.parameters).model_dump(mode="json")
             if body.kind == "recap":
@@ -264,7 +294,7 @@ class GenerationJobs(ChatJobs):
                     "INSERT INTO generation_jobs(id,kind,parameters,created_at,notified) "
                     "VALUES(?,?,?,?,?)",
                     (job_id, body.kind, json.dumps(params, sort_keys=True), stamp(utc_now()),
-                     int(body.kind == "recap" and scoped(params))),
+                     int(not notify or body.kind == "recap" and scoped(params))),
                 )
         return self.get(job_id)
     async def execute(self, job: dict) -> dict:
@@ -294,6 +324,14 @@ class GenerationJobs(ChatJobs):
             return await generate_summary_translation(
                 memory, UUID(params["output_id"]), params["language"],
             )
+        if kind == "recording_summary_translation":
+            filters = {**params}
+            language = filters.pop("language")
+            if filters["day"]:
+                filters["day"] = date.fromisoformat(filters["day"])
+            lookup = recording_summary_lookup(memory, **filters)
+            result = await generate_summary_translation(memory, lookup, language)
+            return {"language": result["language"], "summary_version": result["summary_version"]}
         if kind == "translation":
             return await generate_translation(
                 memory, UUID(params["source_id"]), params["start_offset"], params["end_offset"],

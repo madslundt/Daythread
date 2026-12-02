@@ -25,6 +25,25 @@ CJK_LETTERS = re.compile(
     r"[\u3005\u3006\u303b\u3040-\u30ff\u31f0-\u31ff\u3400-\u4dbf\u4e00-\u9fff"
     r"\uf900-\ufaff\uff66-\uff9f\U00020000-\U0002fa1f]+"
 )
+PROMPT_OBJECT = re.compile(r'\{\s*"(?:task|evidence)"\s*:')
+
+
+def contains_translation_prompt(translated: str, original: str) -> bool:
+    # Older providers sometimes translated the entire request object instead of its evidence.
+    if not PROMPT_OBJECT.search(translated):
+        return False
+    decoder = json.JSONDecoder()
+
+    def envelopes(text):
+        for match in PROMPT_OBJECT.finditer(text):
+            try:
+                obj, _ = decoder.raw_decode(text, match.start())
+            except ValueError:
+                continue
+            if obj.keys() == {"task", "evidence"} and all(isinstance(v, str) for v in obj.values()):
+                yield obj
+
+    return sum(1 for _ in envelopes(translated)) > sum(1 for _ in envelopes(original))
 
 
 def translation_targets(memory: Memory, requested: str | None) -> tuple[str, list[str]]:
@@ -79,6 +98,8 @@ def translation_passage(
     """Offsets refer to Unicode codepoints in one immutable transcript version."""
     text = source["text"] or ""
     if start is None and end is None:
+        if version is not None and version != source["transcript_version"]:
+            raise HTTPException(409, "Transcript changed; reopen the passage and try again")
         return text
     if start is None or end is None or not version:
         raise HTTPException(422, "A valid passage and transcript version are required")
@@ -364,6 +385,12 @@ def read_translation(
         and analysis["language_shares"].get(code.split("-")[0], 0) >= 0.9
     ]
     already_in_target = language in redundant
+    translation = None
+    if not already_in_target and language:
+        translation = memory.store.transcript_translation(
+            audio_id, language, (start, end) if start is not None else None,
+        )
+    regenerate = bool(translation and contains_translation_prompt(translation["text"], passage))
     return {
         "language": language,
         "language_analysis": analysis,
@@ -371,12 +398,8 @@ def read_translation(
         "available_languages": languages,
         "redundant_languages": redundant,
         "already_in_target_language": already_in_target,
-        "translation": (
-            None if already_in_target or not language
-            else memory.store.transcript_translation(
-                audio_id, language, (start, end) if start is not None else None
-            )
-        ),
+        "translation": None if regenerate else translation,
+        **({"regeneration_required": True} if regenerate else {}),
     }, source
 
 
@@ -418,8 +441,9 @@ async def generate_translation(
                     source, start_offset, end_offset, transcript_version
                 )):
                     translated = await memory.inference.translate(chunk, language)
-                    if not isinstance(translated, str) or not translated.strip():
-                        raise InferenceError("Empty translation")
+                    if (not isinstance(translated, str) or not translated.strip()
+                            or contains_translation_prompt(translated, chunk)):
+                        raise InferenceError("Invalid LLM response")
                     parts.append(translated.strip())
                 text = "\n".join(parts)
         except (InferenceError, httpx.HTTPError, TimeoutError) as exc:
@@ -434,11 +458,12 @@ async def generate_translation(
             source, language, text, memory.settings.translation_languages,
             (start_offset, end_offset) if start_offset is not None else None,
         )
+        result.pop("regeneration_required", None)
         result["available_languages"] = list(memory.settings.translation_languages)
         return result
 
 
-def translation_routes(get_memory: Callable[[], Memory]) -> APIRouter:
+def translation_routes(get_memory: Callable[[], Memory], enqueue) -> APIRouter:
     router = APIRouter(prefix="/v1/transcripts")
 
     @router.get("/{audio_id}/translation")
@@ -455,8 +480,14 @@ def translation_routes(get_memory: Callable[[], Memory]) -> APIRouter:
     async def translate(
         audio_id: UUID, start_offset: int | None = Query(None, ge=0),
         end_offset: int | None = Query(None, ge=1), transcript_version: str | None = None,
-        language: str | None = None,
-    ) -> dict:
+        language: str | None = None, job_id: UUID | None = None,
+    ):
+        if job_id:
+            return await run_in_threadpool(
+                enqueue, job_id, "translation", source_id=str(audio_id), language=language,
+                start_offset=start_offset, end_offset=end_offset,
+                transcript_version=transcript_version,
+            )
         return await generate_translation(
             get_memory(), audio_id, start_offset, end_offset, transcript_version, language
         )

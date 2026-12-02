@@ -5,7 +5,7 @@ import hashlib
 import re
 
 from .inference import InferenceError
-from .translation import translation_chunks
+from .translation import contains_translation_prompt, translation_chunks
 
 VERSION = 1
 UUID = r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
@@ -67,6 +67,8 @@ def structure(original, translated, *, trusted=False):
         return None
     citations = []
     for left, right in zip(source, target, strict=True):
+        if contains_translation_prompt(right["body"], left["body"]):
+            return None
         if (left["kind"], left["prefix"], left["suffix"]) != (
             right["kind"], right["prefix"], right["suffix"],
         ):

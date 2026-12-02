@@ -180,7 +180,7 @@ async def test_translation_preserves_text_and_has_separate_usage_category(tmp_pa
 
     def provider(request):
         body = json.loads(request.content)
-        assert json.loads(body["messages"][1]["content"])["evidence"] == original
+        assert body["messages"][1]["content"] == original
         return response(str(uuid4()), credits="5")
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(provider)) as client:

@@ -1,6 +1,6 @@
 import { t } from "./i18n";
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
-import { errorMessage } from "./api";
+import { ApiError, errorMessage } from "./api";
 import {
   TranscriptTranslationRequests, translationLanguageLabel, rememberTranslationLanguage,
   type TranscriptTranslationData, type TranslationPassage,
@@ -26,16 +26,17 @@ export function TranscriptPassage({ source, section, onSeek, reading, fullTurns 
     renderText={(text, translated) => translated ? <p className="transcript-text">{text}</p> : originalTurns} />;
 }
 
-export function TranscriptTranslation({ sourceId, original, passage, content = "transcript", translationPath, renderText, renderFollowing, forceOriginal }: {
+export function TranscriptTranslation({ sourceId, original, passage, content = "transcript", translationPath, transcriptVersion, renderText, renderFollowing, forceOriginal }: {
   sourceId: string; original: string; passage?: TranslationPassage;
   forceOriginal?: boolean;
   content?: "transcript" | "summary";
   translationPath?: string;
+  transcriptVersion?: string;
   renderText?: (text: string, translated: boolean, translation?: NonNullable<TranscriptTranslationData["translation"]>, language?: string) => ReactNode;
   renderFollowing?: (language?: string) => ReactNode;
 }) {
-  const requests = useMemo(() => new TranscriptTranslationRequests(sourceId, passage, content, translationPath),
-    [sourceId, passage?.start_offset, passage?.end_offset, passage?.transcript_version, content, translationPath]);
+  const requests = useMemo(() => new TranscriptTranslationRequests(sourceId, passage, content, translationPath, transcriptVersion),
+    [sourceId, passage?.start_offset, passage?.end_offset, passage?.transcript_version, content, translationPath, transcriptVersion]);
   const busy = useRef(false);
   const operation = useRef(0);
   const generationTarget = useRef<string | undefined>(undefined);
@@ -49,26 +50,51 @@ export function TranscriptTranslation({ sourceId, original, passage, content = "
   const [revision, setRevision] = useState(0);
 
   useEffect(() => {
-    let active = true;
-    operation.current += 1;
-    busy.current = false;
-    setLoading(true);
-    setGenerating(false);
-    setError("");
-    requests.run("GET", target).then((result) => {
-      if (active && result) { setData(result); setLoading(false); }
-    }).catch((failure) => {
-      if (active) {
-        setData((current) => current ? { ...current, translation: null } : undefined);
-        setError(errorMessage(failure)); setLoading(false);
-      }
-    });
-    return () => { active = false; requests.cancel(); };
-  }, [requests, revision, target]);
-
-  useEffect(() => {
     setData(undefined); setTarget(undefined); setTranslated(false); setTranslationError("");
   }, [requests]);
+
+  useEffect(() => {
+    let active = true;
+    const currentOperation = ++operation.current;
+    const saved = requests.pending();
+    const pending = saved && (!target || saved.language === target) ? saved : undefined;
+    busy.current = !!pending;
+    setLoading(true);
+    setGenerating(!!pending);
+    setError("");
+    if (pending) {
+      generationTarget.current = pending.language;
+      setTranslated(true);
+      setTranslationError("");
+    }
+    const current = () => active && currentOperation === operation.current;
+    void (async () => {
+      let lookedUp = false;
+      try {
+        const result = await requests.run("GET", pending?.language ?? target);
+        if (!current() || !result) return;
+        setData(result); setLoading(false); lookedUp = true;
+        if (!pending) return;
+        const finished = result.translation || result.already_in_target_language
+          ? result : await requests.generate(pending, true);
+        if (!current() || !finished) return;
+        requests.forget(pending);
+        setData(finished);
+        setTarget(pending.language);
+      } catch (failure) {
+        if (!current()) return;
+        if (pending && terminalTranslationError(failure)) requests.forget(pending);
+        if (lookedUp) setTranslationError(errorMessage(failure));
+        else {
+          setData((value) => value ? { ...value, translation: null } : undefined);
+          setError(errorMessage(failure)); setLoading(false);
+        }
+      } finally {
+        if (current()) { busy.current = false; setGenerating(false); }
+      }
+    })();
+    return () => { active = false; requests.cancel(); };
+  }, [requests, revision, target]);
 
   useEffect(() => {
     const refresh = () => {
@@ -104,14 +130,21 @@ export function TranscriptTranslation({ sourceId, original, passage, content = "
     setTranslated(true);
     setError("");
     setTranslationError("");
+    const saved = requests.pending();
+    const resume = saved?.language === language;
+    const job = resume ? saved : requests.begin(language);
     try {
-      const result = await requests.run("POST", language);
+      const result = await requests.generate(job, resume);
       if (!result || currentOperation !== operation.current) return;
+      requests.forget(job);
       setData(result);
       setTarget(language);
       if (result.already_in_target_language) setTranslated(false);
     } catch (failure) {
-      if (currentOperation === operation.current) setTranslationError(errorMessage(failure));
+      if (currentOperation === operation.current) {
+        if (terminalTranslationError(failure)) requests.forget(job);
+        setTranslationError(errorMessage(failure));
+      }
     } finally {
       if (currentOperation === operation.current) {
         busy.current = false;
@@ -133,6 +166,10 @@ export function TranscriptTranslation({ sourceId, original, passage, content = "
       setLoading(true); setError(""); setTranslationError(""); setTarget(language);
     }}
     onRetry={() => setRevision((value) => value + 1)} />;
+}
+
+function terminalTranslationError(error: unknown): boolean {
+  return error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 429;
 }
 
 export function TranscriptTranslationView({ original, data, translated = false, selectedLanguage,
@@ -184,7 +221,7 @@ export function TranscriptTranslationView({ original, data, translated = false, 
   const previewAction = <div className="translation-preview-action">
     {loading || generating ? <p className="caption" role="status">{generating ? t("Translating…") : t("Checking saved translation…")}</p>
       : <>
-        {data?.regeneration_required ? <p className="caption">{t("Update this translation to keep the recap’s topics and layout.")}</p> : null}
+        {content === "summary" && data?.regeneration_required ? <p className="caption">{t("Update this translation to keep the recap’s topics and layout.")}</p> : null}
         {translationError ? <p className="caption translation-error" role="alert">{translationError}</p> : null}
         <button type="button" className="translation-trigger" onClick={() => onTranslate(active)}>
           {translationError || data?.regeneration_required ? t("Translate again") : t("Translate to {value0}", { value0: language })}
@@ -234,7 +271,8 @@ export function TranscriptTranslationView({ original, data, translated = false, 
       </select>
       {!matchingLanguages.length ? <small role="status">{t("No languages found")}</small> : null}
     </div> : null}
-    {loading && !placeholder ? <p className="caption" role="status">{content === "summary" ? t("Checking summary language and saved translation…") : t("Checking transcript language and saved translation…")}</p>
+    {generating && !placeholder ? <p className="caption" role="status">{t("Translating…")}</p>
+      : loading && !placeholder ? <p className="caption" role="status">{content === "summary" ? t("Checking summary language and saved translation…") : t("Checking transcript language and saved translation…")}</p>
       : data && !data.available_languages.length ? <p className="caption">{t("Add translation languages in")}{" "}<a href="/settings/general">{t("Settings")}</a> {content === "summary" ? t("to translate this summary.") : t("to translate this transcript.")}</p>
       : translation ? <p className="caption">{content === "summary" ? t("Generated translation · The original summary is preserved.") : t("Generated translation · Corrections apply to the original transcript.")}</p> : null}
     <div id={`${id}-text`} role="tabpanel" aria-labelledby={`${id}-${active}`} tabIndex={0}>

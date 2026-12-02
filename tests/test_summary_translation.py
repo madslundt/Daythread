@@ -2,7 +2,9 @@
 
 import asyncio
 import json
+import time
 from datetime import timedelta
+from threading import Event
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
@@ -69,6 +71,54 @@ def test_explicit_translation_is_cached_separately_and_preserves_original(summar
     assert reopened.summary_translation(source, "DA") == translated["translation"]
     assert s.memory.store.get_audio(s.source["id"])["text"] == ENGLISH
     assert s.memory.store.evidence(s.id) == s.evidence | {"changed_source_ids": []}
+
+
+def test_prompt_envelope_in_saved_heading_offers_regeneration(summary):
+    s = summary
+    saved = s.client.post(s.path).json()["translation"]
+    envelope = json.dumps({"task": "Oversæt den medleverede tekst", "evidence": "Budget"})
+    mapped = saved["structure"]
+    mapped["blocks"][0]["text"] = "## " + envelope
+    damaged = saved["text"].replace("## Budget", "## " + envelope, 1)
+    with s.memory.store.connect() as db:
+        db.execute("UPDATE summary_translations SET text=? WHERE output_id=?", (damaged, s.id))
+        db.execute("UPDATE summary_translation_structures SET structure=? WHERE output_id=?",
+                   (json.dumps(mapped), s.id))
+    lookup = s.client.get(s.path).json()
+    assert lookup["translation"] is None
+    assert lookup["regeneration_required"] is True
+    assert s.client.post(s.path).json()["translation"]["text"] == saved["text"]
+
+
+def test_translation_job_can_be_looked_up_after_request_ends(summary):
+    s = summary
+    job = str(uuid4())
+    started, release = Event(), Event()
+
+    async def translate(text, language):
+        s.calls.append((text, language))
+        started.set()
+        assert await asyncio.to_thread(release.wait, 6)
+        return "Budget" if text == "Budget" else DANISH
+
+    s.memory.inference.translate = translate
+    try:
+        response = s.client.post(s.path, params={"language": "da", "job_id": job})
+        assert response.status_code == 202
+        assert response.json()["id"] == job
+        assert started.wait(5)
+        receipt = s.client.get(f"/v1/jobs/{job}").json()
+        assert receipt["state"] == "running"
+        duplicate = s.client.post(s.path, params={"language": "da", "job_id": job})
+        assert duplicate.json()["id"] == job
+    finally:
+        release.set()
+    for _ in range(100):
+        if s.client.get(f"/v1/jobs/{job}").json()["state"] == "completed":
+            break
+        time.sleep(0.02)
+    assert s.client.get(s.path).json()["translation"]["language"] == "da"
+    assert sorted(s.calls) == sorted([("Budget", "da"), (ENGLISH, "da")])
 
 
 def test_settings_languages_control_targets_independently_of_summary_language(summary):

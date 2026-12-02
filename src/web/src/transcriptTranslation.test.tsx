@@ -123,6 +123,42 @@ describe("transcript translation requests", () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ detail: "Translation model is unavailable" }), { status: 502 })));
     await expect(new TranscriptTranslationRequests("source").run("POST")).rejects.toThrow("Translation model is unavailable");
   });
+
+  it("recovers a saved job after a refresh and reads its completed translation without resubmitting", async () => {
+    const saved = new Map<string, string>();
+    vi.stubGlobal("sessionStorage", {
+      getItem: (key: string) => saved.get(key), setItem: (key: string, value: string) => saved.set(key, value),
+      removeItem: (key: string) => saved.delete(key),
+    });
+    const path = "/v1/recordings/recording/summary-translation?summary_revision=revision&start_offset=0&end_offset=20";
+    const initial = new TranscriptTranslationRequests("recording", undefined, "summary", path);
+    const pending = initial.begin("da");
+    const fetch = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({ id: pending.id, state: "completed" })))
+      .mockResolvedValueOnce(new Response(JSON.stringify(data)));
+    vi.stubGlobal("fetch", fetch);
+    const refreshed = new TranscriptTranslationRequests("recording", undefined, "summary", path);
+    expect(refreshed.pending()).toEqual(pending);
+    expect(new TranscriptTranslationRequests("recording", undefined, "summary", path.replace("end_offset=20", "end_offset=25")).pending()).toBeUndefined();
+    await expect(refreshed.generate(pending, true)).resolves.toEqual(data);
+    expect(fetch.mock.calls.map(([url, options]) => [url, options.method ?? "GET"])).toEqual([
+      [`/v1/jobs/${pending.id}`, "GET"], [`${path}&language=da`, "GET"],
+    ]);
+    refreshed.forget(pending);
+    expect(initial.pending()).toBeUndefined();
+    const regional = initial.begin("pt-br");
+    expect(refreshed.pending()).toEqual(regional);
+  });
+
+  it("resubmits the same ID when the original request ended before the backend received it", async () => {
+    const pending = { id: "f859de20-fa41-4e31-b015-34b427b000f0", language: "da" };
+    const fetch = vi.fn().mockResolvedValueOnce(new Response("", { status: 404 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ id: pending.id, state: "completed" })))
+      .mockResolvedValueOnce(new Response(JSON.stringify(data)));
+    vi.stubGlobal("fetch", fetch);
+    await expect(new TranscriptTranslationRequests("source").generate(pending, true)).resolves.toEqual(data);
+    expect(fetch.mock.calls[1][0]).toBe(`/v1/transcripts/source/translation?language=da&job_id=${pending.id}`);
+    expect(fetch.mock.calls[1][1].method).toBe("POST");
+  });
 });
 
 describe("transcript translation display", () => {

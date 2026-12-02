@@ -236,9 +236,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(forwarding_routes(memory))
     app.include_router(decision_routes(memory))
     app.include_router(inbox_router(memory))
-    app.include_router(translation_routes(memory))
-    app.include_router(summary_translation_routes(memory))
-    app.include_router(recording_summary_translation_routes(memory))
+    def enqueue_translation(job_id, kind, **params):
+        return runtime().jobs.enqueue_translation(job_id, kind, **params)
+
+    app.include_router(translation_routes(memory, enqueue_translation))
+    app.include_router(summary_translation_routes(memory, enqueue_translation))
+    app.include_router(recording_summary_translation_routes(memory, enqueue_translation))
     app.include_router(display_translation_routes(memory))
     app.include_router(notification_routes(memory))
     app.include_router(generation_routes(lambda: runtime().jobs))

@@ -2,6 +2,7 @@
 
 import io
 import json
+import time
 import wave
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
@@ -100,8 +101,16 @@ def test_recording_summary_translation_reads_saved_prose_and_rejects_stale_topic
     assert lookup.json()["translation"] is None
     assert not calls
 
-    overview = client.post(path, params=params).json()["translation"]
-    assert client.get(path, params=params).json()["translation"] == overview
+    queued = client.post(path, params=params | {"job_id": str(uuid4())})
+    assert queued.status_code == 202, queued.text
+    job_url = f"/v1/jobs/{queued.json()['id']}"
+    for _ in range(150):
+        job = client.get(job_url).json()
+        if job["state"] in {"completed", "failed"}:
+            break
+        time.sleep(0.02)
+    assert job["state"] == "completed", job
+    assert client.get(path, params=params).json()["translation"]["language"] == "da"
     assert calls == [(details["recording_summary"], "da")]
 
     chapter = params | {"start_offset": 0, "end_offset": 26, "language": "fr"}

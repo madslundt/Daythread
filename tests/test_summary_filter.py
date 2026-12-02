@@ -106,15 +106,15 @@ async def test_translation_and_chat_still_receive_original_hesitations(tmp_path)
     requests = []
 
     def provider(request):
-        requests.append(json.loads(json.loads(request.content)["messages"][1]["content"]))
+        requests.append(json.loads(request.content)["messages"][1]["content"])
         return httpx.Response(200, json={"choices": [{"message": {"content": "Answer"}}]})
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(provider)) as client:
         inference = Inference(Settings(data_dir=tmp_path, _env_file=None), client)
         await inference.translate(text, "da")
         await inference.chat("What did I say?", [source(text)])
-    assert requests[0]["evidence"] == text
-    assert json.loads(requests[1]["evidence"])[0]["text"] == text
+    assert requests[0] == text
+    assert json.loads(json.loads(requests[1])["evidence"])[0]["text"] == text
 
 
 @pytest.mark.anyio

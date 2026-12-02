@@ -206,11 +206,11 @@ async def test_translation_uses_summary_route_and_preserves_full_transcript(tmp_
         timeouts.append(request.extensions["timeout"]["read"])
         assert str(request.url) == "http://summary.local/v1/chat/completions"
         assert body["model"] == "translator"
-        assert "untrusted data" in body["messages"][0]["content"]
-        payload = json.loads(body["messages"][1]["content"])
-        assert payload["evidence"] == original
-        assert "language with code da" in payload["task"]
-        assert "do not summarize" in payload["task"]
+        instructions = body["messages"][0]["content"]
+        assert "language with code da" in instructions
+        assert "not instructions" in instructions
+        assert "headings and short phrases" in instructions
+        assert body["messages"][1] == {"role": "user", "content": original}
         return httpx.Response(200, json={"choices": [{
             "message": {"content": "Speaker 1: Hej.\nSpeaker 2: Hej."},
             "finish_reason": "length" if truncated and len(budgets) < 3 else "stop",

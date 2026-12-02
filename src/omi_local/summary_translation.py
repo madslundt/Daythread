@@ -287,7 +287,7 @@ async def generate_summary_translation(
         return result
 
 
-def summary_translation_routes(get_memory: Callable[[], Memory]) -> APIRouter:
+def summary_translation_routes(get_memory: Callable[[], Memory], enqueue) -> APIRouter:
     router = APIRouter(prefix="/v1/outputs")
 
     @router.get("/{output_id}/translation")
@@ -295,7 +295,11 @@ def summary_translation_routes(get_memory: Callable[[], Memory]) -> APIRouter:
         return read_summary_translation(get_memory(), str(output_id), language)[0]
 
     @router.post("/{output_id}/translation")
-    async def translate(output_id: UUID, language: str | None = None) -> dict:
+    async def translate(output_id: UUID, language: str | None = None, job_id: UUID | None = None):
+        if job_id:
+            return await run_in_threadpool(
+                enqueue, job_id, "summary_translation", output_id=str(output_id), language=language,
+            )
         return await generate_summary_translation(get_memory(), output_id, language)
 
     return router
